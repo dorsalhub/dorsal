@@ -111,10 +111,8 @@ def build_search_index(
     try:
         if force:
             status_message = f"Force-building search index for '{path}' (re-processing all files)..."
-            use_cache_value = False
         else:
             status_message = f"Building or updating search index for '{path}'..."
-            use_cache_value = True
 
         if not json_output:
             with console.status(status_message):
@@ -123,7 +121,8 @@ def build_search_index(
                     recursive=recursive,
                     console=progress_console,
                     palette=palette,
-                    use_cache=use_cache_value,
+                    use_cache=True,
+                    overwrite_cache=force,
                     follow_symlinks=resolve_links,
                     lazy=lazy,
                     calculate_hashes=deep,
@@ -135,7 +134,8 @@ def build_search_index(
                 recursive=recursive,
                 console=progress_console,
                 palette=palette,
-                use_cache=use_cache_value,
+                use_cache=True,
+                overwrite_cache=force,
                 follow_symlinks=resolve_links,
                 lazy=lazy,
                 calculate_hashes=deep,

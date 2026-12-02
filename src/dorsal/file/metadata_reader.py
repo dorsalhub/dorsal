@@ -215,13 +215,6 @@ class MetadataReader:
                 original_exception=e,
             ) from e
 
-    def _cached_mode_differs(self, cached_mode: str | None, cached_changes: list[NumberChanges]) -> bool:
-        if cached_mode not in ("drop", "raise"):
-            return True
-        if self.on_bad_number == "raise":
-            return cached_mode != "raise" and any(change.dropped for change in cached_changes)
-        return cached_mode == "raise" and any(change.rejected for change in cached_changes)
-
     def _get_or_create_record(
         self,
         file_path: str,
@@ -251,7 +244,8 @@ class MetadataReader:
         """
         from dorsal.file.validators.file_record import FileRecord, FileRecordStrict
 
-        rules = self._model_runner.cache_rules if not skip_cache or overwrite_cache else None
+        writes_cache = not skip_cache or overwrite_cache
+        rules = self._model_runner.cache_rules if writes_cache else None
         if rules is not None and not skip_cache and not overwrite_cache:
             abspath = os.path.abspath(file_path)
             try:
@@ -264,19 +258,18 @@ class MetadataReader:
                         logger.debug("Cache miss: Found shallow record, but deep scan requested for: %s", abspath)
                     elif cached_record.rules != rules:
                         logger.debug("Cache miss: cached record was made under other rules: %s", abspath)
+                    elif cached_record.on_bad_number != self.on_bad_number:
+                        logger.debug("Cache miss: cached record was made with another `on_bad_number`: %s", abspath)
                     else:
                         cached_changes = cached_record.parsed_number_changes()
-                        if self._cached_mode_differs(cached_record.on_bad_number, cached_changes):
-                            logger.debug("Cache miss: cached record was made with another `on_bad_number`: %s", abspath)
-                        else:
-                            logger.debug("Cache hit for file: %s", abspath)
-                            RecordClass = FileRecordStrict if cached_record.hash_sha256 else FileRecord
-                            record = RecordClass.model_validate_json(cached_record.record_json)
-                            record.source = "cache"
-                            self._model_runner.number_changes.pop(file_path, None)
-                            if cached_changes:
-                                self._model_runner.number_changes[file_path] = cached_changes
-                            return record
+                        RecordClass = FileRecordStrict if cached_record.hash_sha256 else FileRecord
+                        record = RecordClass.model_validate_json(cached_record.record_json)
+                        record.source = "cache"
+                        logger.debug("Cache hit for file: %s", abspath)
+                        self._model_runner.number_changes.pop(file_path, None)
+                        if cached_changes:
+                            self._model_runner.number_changes[file_path] = cached_changes
+                        return record
 
             except FileNotFoundError:
                 logger.error("File not found during cache check: %s", file_path)
@@ -293,7 +286,7 @@ class MetadataReader:
                 file_path=file_path, follow_symlinks=follow_symlinks, calculate_hashes=calculate_hashes
             )
 
-            if rules is not None:
+            if writes_cache:
                 abspath = os.path.abspath(file_path)
                 modified_time = os.path.getmtime(abspath)
                 self._cache.upsert_record(

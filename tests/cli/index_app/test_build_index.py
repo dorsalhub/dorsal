@@ -80,7 +80,16 @@ def test_build_index_force(mock_rich_console, mock_build_index_cmd):
 
     assert result.exit_code == 0
 
-    assert mock_build_index_cmd["collection_class"].call_args.kwargs["use_cache"] is False
+    kwargs = mock_build_index_cmd["collection_class"].call_args.kwargs
+    assert kwargs["use_cache"] is True and kwargs["overwrite_cache"] is True
+
+
+def test_build_index_without_force_reuses_the_cache(mock_rich_console, mock_build_index_cmd):
+    result = runner.invoke(app, ["index", "build", TEST_DATA_DIR])
+
+    assert result.exit_code == 0
+    kwargs = mock_build_index_cmd["collection_class"].call_args.kwargs
+    assert kwargs["use_cache"] is True and kwargs["overwrite_cache"] is False
 
 
 def test_build_index_json_output(mock_rich_console, mock_build_index_cmd):

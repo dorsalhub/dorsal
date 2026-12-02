@@ -1068,7 +1068,7 @@ class ModelRunner:
                                 on_bad_number=bad_number_mode,
                                 already_checked=isinstance(validation_model, OpenSchemaValidator),
                             )
-                            if stamped.rejection and (bad_number_mode == "raise" or stamped.number_rejection):
+                            if stamped.rejects(bad_number_mode):
                                 result_data["schema_version"] = None
                                 result_data["error"] = (
                                     f"Output from model '{model_name}' was rejected: {stamped.rejection}"
@@ -1155,7 +1155,7 @@ class ModelRunner:
                             on_bad_number=bad_number_mode,
                             already_checked=isinstance(validation_model, OpenSchemaValidator),
                         )
-                        if stamped.rejection and (bad_number_mode == "raise" or stamped.number_rejection):
+                        if stamped.rejects(bad_number_mode):
                             result_data["schema_version"] = None
                             result_data["error"] = f"Output from model '{model_name}' was rejected: {stamped.rejection}"
                             result_data["rejected"] = stamped.number_rejection
@@ -1537,7 +1537,8 @@ class ModelRunner:
         """
         The rules this runner makes records under; a cached record is reused only if it was made under the same.
 
-        None when the pipeline's options can't be fingerprinted, and then the cache is neither read nor written.
+        None when the pipeline's options can't be fingerprinted: no cached record is reused, and the record stored for
+        local search carries no rules, so it is never reused either.
         """
         from dorsal.file.cache_fingerprint import UnfingerprintableValue, fingerprint
 
@@ -1546,13 +1547,15 @@ class ModelRunner:
         try:
             pipeline = fingerprint(parts)
         except UnfingerprintableValue as err:
-            logger.debug("Not using the cache: the pipeline at %s holds %s.", err.where, err.reason)
+            logger.debug("Not reusing cached records: the pipeline at %s holds %s.", err.where, err.reason)
             return None
         except RecursionError:
-            logger.debug("Not using the cache: the pipeline's options are nested too deeply to fingerprint.")
+            logger.debug("Not reusing cached records: the pipeline's options are nested too deeply to fingerprint.")
             return None
         except Exception as err:
-            logger.debug("Not using the cache: the pipeline could not be fingerprinted (%s).", type(err).__name__)
+            logger.debug(
+                "Not reusing cached records: the pipeline could not be fingerprinted (%s).", type(err).__name__
+            )
             return None
         return json.dumps(
             {

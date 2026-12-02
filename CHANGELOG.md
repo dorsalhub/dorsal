@@ -37,17 +37,17 @@
   what it was made under: a cache version Dorsal raises whenever it changes what a scan stores, the installed
   `oatschema` version, Dorsal's default OATS version, the value of `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`, the pipeline
   (each step's model, validator, options, dependencies, schema and pinned version, and whether it is deactivated) and
-  the `on_bad_number` it was made with (see below for when a record made in the other mode is reused). A record that
-  doesn't match is not used: the file is scanned again and the record replaced. That includes every record Dorsal 0.13
-  or earlier wrote, and any it writes later, since Dorsal 0.13 can still use a cache that 0.14 has upgraded. So the
-  first scan of each cached file after upgrading, or after changing the pipeline, takes as long as a fresh scan.
-  Options are compared by type as well as value, so `1`, `1.0`, `True` and `"1"` differ, and so do a tuple and a list.
-  A function or class in the options is identified by the module and qualified name it can be imported by. A scan
-  neither reads nor writes the cache if its options hold anything other than the built-in data types themselves (not
-  subclasses such as `OrderedDict` or an enum), a compiled pattern, a path, a date or time that is naive or has a
-  fixed offset, or such a function or class: for example a lambda, a closure, a `functools.partial`, an object, a
-  function defined in `__main__`, or a value that contains itself or is nested too deeply. The cache holds only a hash
-  of the options. The version of a model package, and the code or attributes of a function or class in the options,
+  the `on_bad_number` it was made with. A record that doesn't match is not used: the file is scanned again and the
+  record replaced. That includes every record Dorsal 0.13 or earlier wrote, and any it writes later, since Dorsal 0.13
+  can still use a cache that 0.14 has upgraded. So the first scan of each cached file after upgrading, or after changing
+  the pipeline, takes as long as a fresh scan. Options are compared by type as well as value, so `1`, `1.0`, `True` and
+  `"1"` differ, and so do a tuple and a list. A function or class in the options is identified by the module and
+  qualified name it can be imported by. A scan uses no cached record if its options hold anything other than the
+  built-in data types themselves (not subclasses such as `OrderedDict` or an enum), a compiled pattern, a path, a date
+  or time that is naive or has a fixed offset, or such a function or class: for example a lambda, a closure, a
+  `functools.partial`, an object, a function defined in `__main__`, or a value that contains itself or is nested too
+  deeply. The record it makes is still stored for local search, but never used from the cache. The cache holds only a
+  hash of the options. The version of a model package, and the code or attributes of a function or class in the options,
   aren't recorded: after changing either, scan with `--overwrite-cache` (`overwrite_cache=True`).
 
 ### Added
@@ -63,9 +63,8 @@
   `run_or_install_model`, `dorsal.testing.run_model`, `ModelRunner`, `MetadataReader`, `LocalFile` (its pipeline
   and `add_*`), `LocalFileCollection`, `dorsal.api.scan_file`, `scan_directory`, `index_file`, `index_directory`
   and `parse_file`. On the CLI, `--on-bad-number raise` on `dorsal scan`, `dorsal push`, `dorsal index build`,
-  `dorsal model run` and `dorsal adapter parse`. The default is `"drop"`. A cached record that had values dropped
-  isn't reused in `raise` mode, and one from which `raise` mode rejected a record isn't reused in `drop` mode: the
-  file is scanned again.
+  `dorsal model run` and `dorsal adapter parse`. The default is `"drop"`. A record cached in one mode isn't used in
+  the other: the file is scanned again.
 - `dorsal push <dir> --dry-run --json` prints what would be pushed as JSON.
 - `OpenSchemaValidator.check_numbers()`, also on the validator `make_schema_validator` returns for an OATS schema.
 
@@ -82,6 +81,8 @@
   `OpenSchemaValidator.check_numbers()` for that.
 
 ### Fixed
+- `dorsal index build --force` stores the records it makes, so every file it counts as newly added can be found with
+  `dorsal index search`. It used to scan without storing anything.
 - `LocalFile.upgrade_file_record()` runs the file's own pipeline and `on_bad_number`, as do files from
   `MetadataReader.scan_directory`. It used to run the default pipeline in `drop` mode.
 

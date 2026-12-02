@@ -418,6 +418,7 @@ def test_options_with_metaclass_hooks_scan(target, probe, scan):
         scan(target, options, "Quiet")
 
     assert scan(target, {"k": probe.Sneaky("b")}, "Quiet").source == "disk"
+    assert scan(target, {"k": probe.Outer.Inner}, "Quiet").source == "disk"
     assert scan(target, {"k": probe.Outer.Inner}, "Quiet").source == "cache"
 
 
@@ -485,15 +486,15 @@ def test_options_that_share_their_parts_scan_and_cache_quickly(target, scan, cap
         {"k": {SECRET: lambda: 1}},
     ],
 )
-def test_options_that_cannot_be_fingerprinted_scan_without_the_cache(target, cache_path, scan, options, caplog):
+def test_options_that_cannot_be_fingerprinted_scan_without_reusing_the_cache(target, cache_path, scan, options, caplog):
     caplog.set_level(logging.DEBUG, logger="dorsal")
 
     assert LocalFile(target, model_runner_pipeline=[_step("Quiet", options=options)], use_cache=False)
 
     assert scan(target, options, "Quiet").source == "disk"
     assert scan(target, options, "Quiet").source == "disk"
-    assert _rows(cache_path) == []
-    skipped = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Not using the cache")]
+    assert _rows(cache_path) == [(os.path.abspath(target), None)]
+    skipped = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Not reusing cached records")]
     assert skipped and not any(SECRET in message for message in skipped)
 
 
@@ -505,7 +506,7 @@ def test_an_uncacheable_run_does_not_read_a_row_made_before(target, cache_path):
     local_file = LocalFile(target, model_runner_pipeline=[_step(options=options)])
 
     assert local_file._source == "disk"
-    assert len(_rows(cache_path)) == 1
+    assert _rows(cache_path) == [(os.path.abspath(target), None)]
 
 
 @pytest.mark.parametrize("scan", SCANS)
@@ -537,7 +538,7 @@ def test_two_lambdas_never_share_a_cached_record(target, scan, cache_path):
     second = scan(target, {"k": lambda: 2})
 
     assert first.source == second.source == "disk"
-    assert _rows(cache_path) == []
+    assert _rows(cache_path) == [(os.path.abspath(target), None)]
 
 
 @pytest.mark.parametrize("scan", [_via_local_file, _via_reader])
@@ -564,6 +565,7 @@ def test_a_record_cached_with_some_base_model_options_is_not_served_for_others(t
     assert run(True) == "cache"
     assert run(1) == "disk"
     assert run(lambda: True) == "disk"
+    assert run(1) == "disk"
     assert run(1) == "cache"
 
 
@@ -572,12 +574,15 @@ def test_the_cache_holds_a_hash_of_the_options_never_their_values(target, cache_
     options = {"token": SECRET, "nested": {SECRET: [SECRET.encode()]}}
 
     assert LocalFile(target, model_runner_pipeline=[_step("Quiet", options=options)])._source == "disk"
-    LocalFile(target, model_runner_pipeline=[_step("Quiet", options={**options, "fn": lambda: SECRET})])
-
     [(_, rules)] = _rows(cache_path)
     assert re.fullmatch(r"[0-9a-f]{64}", json.loads(rules)["pipeline"])
     assert SECRET.encode() not in cache_path.read_bytes()
-    [skipped] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Not using the cache")]
+
+    LocalFile(target, model_runner_pipeline=[_step("Quiet", options={**options, "fn": lambda: SECRET})])
+
+    assert _rows(cache_path) == [(os.path.abspath(target), None)]
+    assert SECRET.encode() not in cache_path.read_bytes()
+    [skipped] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Not reusing cached records")]
     assert SECRET not in skipped
 
 

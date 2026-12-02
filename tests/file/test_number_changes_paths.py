@@ -189,15 +189,16 @@ def test_strict_mode_does_not_take_a_record_cached_with_drops(target):
     assert LocalFile(target, model_runner_pipeline=PIPELINE, on_bad_number="raise")._source == "cache"
 
 
-def test_drop_mode_reuses_a_record_cached_in_strict_mode_with_no_rejection(target, mocker):
+def test_drop_mode_does_not_take_a_record_cached_in_strict_mode_with_no_rejection(target, mocker):
     mocker.patch.object(GenericBad, "main", return_value={"data": {"good": 1, "neg": -0.0}})
     clean = [_step("GenericBad", "generic")]
     LocalFile(target, model_runner_pipeline=clean, on_bad_number="raise")
 
     lenient = LocalFile(target, model_runner_pipeline=clean)
 
-    assert lenient._source == "cache"
+    assert lenient._source == "disk"
     assert [change.converted[0].path for change in lenient.number_changes] == [["data", "neg"]]
+    assert LocalFile(target, model_runner_pipeline=clean)._source == "cache"
 
 
 def test_drop_mode_does_not_take_a_record_cached_in_strict_mode(target):
@@ -210,11 +211,12 @@ def test_drop_mode_does_not_take_a_record_cached_in_strict_mode(target):
     assert _changes(lenient) == DROP_CHANGES
 
 
-def test_strict_mode_reuses_a_clean_cached_record(target, mocker):
+def test_strict_mode_does_not_take_a_clean_record_cached_in_drop_mode(target, mocker):
     mocker.patch.object(GenericBad, "main", return_value={"data": {"good": 1}})
     clean = [_step("GenericBad", "generic")]
     LocalFile(target, model_runner_pipeline=clean)
 
+    assert LocalFile(target, model_runner_pipeline=clean, on_bad_number="raise")._source == "disk"
     assert LocalFile(target, model_runner_pipeline=clean, on_bad_number="raise")._source == "cache"
 
 

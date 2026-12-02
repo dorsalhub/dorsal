@@ -214,6 +214,10 @@ class StampedRecords(NamedTuple):
     rejection: str | None = None
     number_rejection: str | None = None
 
+    def rejects(self, on_bad_number: OnBadNumber) -> bool:
+        """Whether the records must be discarded: a bad number rejected them, or they failed their checks in `raise`."""
+        return self.rejection is not None and (on_bad_number == "raise" or self.number_rejection is not None)
+
 
 def stamp_checked_records(
     schema_id: str | None,

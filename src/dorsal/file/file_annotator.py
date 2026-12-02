@@ -147,20 +147,6 @@ class FileAnnotator:
             logger.exception("ModelRunner execution failed for model '%s'.", annotation_model.id)
             raise AnnotationExecutionError(f"Execution failed for model '{annotation_model.id}'.") from err
 
-    @staticmethod
-    def _verified_version(
-        *,
-        schema_id: str,
-        requested: str | None,
-        validator: Type[BaseModel] | JsonSchemaValidator | None,
-        validated_version: str | None,
-        records: Any,
-    ) -> str | None:
-        """Return the version the runner stamped on an OATS record, after checking its numbers at that version."""
-        if not records:
-            return None
-        return validated_version
-
     def _make_annotation(
         self,
         *,
@@ -273,13 +259,7 @@ class FileAnnotator:
             if final_version is None and hasattr(res, "schema_version"):
                 final_version = res.schema_version
             if open_schema_name(effective_schema_id) is not None:
-                final_version = self._verified_version(
-                    schema_id=effective_schema_id,
-                    requested=schema_version or pipeline_step_obj.schema_version,
-                    validator=validator,
-                    validated_version=res.schema_version,
-                    records=res.records,
-                )
+                final_version = res.schema_version if res.records else None
 
             source_dict = res.source.model_dump(by_alias=True, exclude_none=True)
 
@@ -363,13 +343,7 @@ class FileAnnotator:
             source_dict = res.source.model_dump(by_alias=True, exclude_none=True)
             final_version = schema_version
             if open_schema_name(schema_id) is not None:
-                final_version = self._verified_version(
-                    schema_id=schema_id,
-                    requested=schema_version,
-                    validator=validation_model,
-                    validated_version=res.schema_version,
-                    records=res.records,
-                )
+                final_version = res.schema_version if res.records else None
 
             if res.records:
                 for record_data in res.records:
@@ -656,7 +630,7 @@ class FileAnnotator:
                         on_bad_number=on_bad_number,
                         already_checked=isinstance(validator, OpenSchemaValidator),
                     )
-                    if stamped.rejection and (on_bad_number == "raise" or stamped.number_rejection):
+                    if stamped.rejects(on_bad_number):
                         raise AnnotationValidationError(f"Schema validation failed: {stamped.rejection}")
                     stamped_version = stamped.version
                     validated_annotations = stamped.records
