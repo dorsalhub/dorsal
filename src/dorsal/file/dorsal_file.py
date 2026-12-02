@@ -1315,7 +1315,8 @@ class LocalFile(_DorsalFile):
                     Ignored if `offline` is True.
             model_runner_pipeline: Optional configuration for the ModelRunner instance.
             use_cache: Whether to use the local cache to speed up processing. A cached record is used only if it was
-                made under the current rules and pipeline (`ModelRunner.cache_rules`). Defaults to True.
+                made under the current rules and pipeline (`ModelRunner.cache_rules`). If a model option can't be
+                fingerprinted, the cache isn't used. Defaults to True.
             overwrite_cache: Whether to run the full pipeline *and* overwrite the cache result. Defaults to False
             offline: If True, puts the instance in Offline Mode. Blocks network calls from `LocalFile`.
             follow_symlinks: If True (default), resolves symbolic links to their target content.

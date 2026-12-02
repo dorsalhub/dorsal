@@ -161,20 +161,6 @@ def model_debug_timer(method):
 _warned_pipeline_schema_ids: set[tuple[str, str]] = set()
 
 
-def _canonical_value(value: Any) -> Any:
-    if isinstance(value, (set, frozenset)):
-        return sorted(json.dumps(item, sort_keys=True, default=_canonical_value) for item in value)
-    if isinstance(value, re.Pattern):
-        return {"pattern": value.pattern, "flags": value.flags}
-    if isinstance(value, BaseModel):
-        return value.model_dump()
-    if isinstance(value, os.PathLike):
-        return os.fspath(value)
-    if callable(value) and hasattr(value, "__qualname__"):
-        return f"{getattr(value, '__module__', '')}.{value.__qualname__}"
-    return f"{type(value).__module__}.{type(value).__qualname__}:{value!r}"
-
-
 @functools.lru_cache(maxsize=1)
 def _oatschema_version() -> str:
     from importlib.metadata import version
@@ -1547,14 +1533,27 @@ class ModelRunner:
         return final_file_record
 
     @property
-    def cache_rules(self) -> str:
-        """The rules this runner makes records under; a cached record is reused only if it was made under the same."""
-        import hashlib
+    def cache_rules(self) -> str | None:
+        """
+        The rules this runner makes records under; a cached record is reused only if it was made under the same.
 
-        steps = [self.pre_model.model_dump(), self.pre_model_options]
-        steps.extend(step.model_dump() for step in self.pipeline)
-        canonical = json.dumps(steps, sort_keys=True, default=_canonical_value)
-        pipeline = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        None when the pipeline's options can't be fingerprinted, and then the cache is neither read nor written.
+        """
+        from dorsal.file.cache_fingerprint import UnfingerprintableValue, fingerprint
+
+        parts: dict[str, Any] = {"base model": self.pre_model, "base model options": self.pre_model_options}
+        parts.update((f"pipeline step {index}", step) for index, step in enumerate(self.pipeline))
+        try:
+            pipeline = fingerprint(parts)
+        except UnfingerprintableValue as err:
+            logger.debug("Not using the cache: the pipeline at %s holds %s.", err.where, err.reason)
+            return None
+        except RecursionError:
+            logger.debug("Not using the cache: the pipeline's options are nested too deeply to fingerprint.")
+            return None
+        except Exception as err:
+            logger.debug("Not using the cache: the pipeline could not be fingerprinted (%s).", type(err).__name__)
+            return None
         return json.dumps(
             {
                 "cache": constants.CACHE_RULES_VERSION,

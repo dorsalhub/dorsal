@@ -16,14 +16,15 @@
 - **Numbers are checked before a record is stamped.** Every OATS record from `run_model`, the pipeline,
   `LocalFile.add_*` and adapter parsers goes through `oatschema.check_numbers` at the version it will carry. A bad
   number is NaN, ±infinity, beyond ±9007199254740991, or outside its field's bounds. An optional one under a property
-  is dropped. A required one, or one in a list, rejects the record, in `drop` mode as in `raise` mode, whether a
-  built-in validator or a custom `JsonSchemaValidator` validates it, and with a Pydantic model or no validator when
-  the step pins a `schema_version`; a rejected record is never kept. Without a pin, such a step's record isn't checked
-  or stamped, and can't be pushed. Lossless conversions are made: numpy values to Python ones, `-0.0` to `0.0`, a
-  whole float in an integer field to an int, and from 0.9.0 an integer `seed` to its string. Nothing is rounded. At
-  0.8.0 a `seed` beyond ±9007199254740991 is dropped; at 0.9.0 it is kept as a string. `force=True` skips the check as
-  it skips validation. A forced record is stamped only if it validates at that version, so one holding NaN or
-  ±infinity never gets a `schema_version` and can't be pushed.
+  is dropped. A required one, or one in a list, rejects the record, in `drop` mode as in `raise` mode; a rejected
+  record is never kept. A pipeline step's record is checked at the OATS version its validator declares (a built-in
+  validator, or a custom `JsonSchemaValidator` whose schema declares one) or at the step's `schema_version` pin. A
+  step with neither, such as one with a Pydantic model, no validator, or a custom schema that declares no OATS
+  version, isn't checked for bad numbers or stamped, and its record can't be pushed. Lossless conversions are made:
+  numpy values to Python ones, `-0.0` to `0.0`, a whole float in an integer field to an int, and from 0.9.0 an integer
+  `seed` to its string. Nothing is rounded. At 0.8.0 a `seed` beyond ±9007199254740991 is dropped; at 0.9.0 it is kept
+  as a string. `force=True` skips the check as it skips validation. A forced record is stamped only if it validates at
+  that version, so one holding NaN or ±infinity never gets a `schema_version` and can't be pushed.
 - **Every push checks every OATS annotation.** Before anything is uploaded, each OATS annotation in the push goes
   through `check_numbers(..., on_bad_number="raise")` at its `schema_version`, whatever happened to it before:
   scanned, read from the local cache, added with `add_*`, loaded with `LocalFile.from_json`, edited in place, or built
@@ -39,9 +40,15 @@
   the `on_bad_number` it was made with (see below for when a record made in the other mode is reused). A record that
   doesn't match is not used: the file is scanned again and the record replaced. That includes every record Dorsal 0.13
   or earlier wrote, and any it writes later, since Dorsal 0.13 can still use a cache that 0.14 has upgraded. So the
-  first scan of each cached file after upgrading, or after changing the pipeline, takes as long as a fresh scan. The
-  version of a model package isn't recorded: after upgrading one, scan with `--overwrite-cache`
-  (`overwrite_cache=True`).
+  first scan of each cached file after upgrading, or after changing the pipeline, takes as long as a fresh scan.
+  Options are compared by type as well as value, so `1`, `1.0`, `True` and `"1"` differ, and so do a tuple and a list.
+  A function or class in the options is identified by the module and qualified name it can be imported by. A scan
+  neither reads nor writes the cache if its options hold anything other than the built-in data types themselves (not
+  subclasses such as `OrderedDict` or an enum), a compiled pattern, a path, a date or time that is naive or has a
+  fixed offset, or such a function or class: for example a lambda, a closure, a `functools.partial`, an object, a
+  function defined in `__main__`, or a value that contains itself or is nested too deeply. The cache holds only a hash
+  of the options. The version of a model package, and the code or attributes of a function or class in the options,
+  aren't recorded: after changing either, scan with `--overwrite-cache` (`overwrite_cache=True`).
 
 ### Added
 - What was dropped, converted or rejected for a bad number is reported. In Python: `RunModelResult.dropped`,

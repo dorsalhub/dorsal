@@ -251,7 +251,8 @@ class MetadataReader:
         """
         from dorsal.file.validators.file_record import FileRecord, FileRecordStrict
 
-        if not skip_cache and not overwrite_cache:
+        rules = self._model_runner.cache_rules if not skip_cache or overwrite_cache else None
+        if rules is not None and not skip_cache and not overwrite_cache:
             abspath = os.path.abspath(file_path)
             try:
                 modified_time = os.path.getmtime(abspath)
@@ -261,7 +262,7 @@ class MetadataReader:
                     # Cache Miss if we need hashes but the cached record doesn't have them
                     if calculate_hashes and not cached_record.hash_sha256:
                         logger.debug("Cache miss: Found shallow record, but deep scan requested for: %s", abspath)
-                    elif cached_record.rules != self._model_runner.cache_rules:
+                    elif cached_record.rules != rules:
                         logger.debug("Cache miss: cached record was made under other rules: %s", abspath)
                     else:
                         cached_changes = cached_record.parsed_number_changes()
@@ -292,7 +293,7 @@ class MetadataReader:
                 file_path=file_path, follow_symlinks=follow_symlinks, calculate_hashes=calculate_hashes
             )
 
-            if not skip_cache or overwrite_cache:
+            if rules is not None:
                 abspath = os.path.abspath(file_path)
                 modified_time = os.path.getmtime(abspath)
                 self._cache.upsert_record(
@@ -301,7 +302,7 @@ class MetadataReader:
                     record=file_record,
                     number_changes=self._model_runner.number_changes.get(file_path, []),
                     on_bad_number=self.on_bad_number,
-                    rules=self._model_runner.cache_rules,
+                    rules=rules,
                 )
 
             return file_record
