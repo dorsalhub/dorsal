@@ -338,16 +338,19 @@ def _record_fits_strategy(schema_id: str, strategy: ShardingStrategy, record: di
     return False
 
 
-def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
+def reassemble_record(group: AnnotationGroup, *, as_sent: bool = False) -> tuple[str, dict[str, Any]]:
     """
     Reassembles a sharded AnnotationGroup into a single atomic record, joining its shards in `group.index` order.
 
     For a record that was also split into parts, reassemble each part's group, then join the parts' lists in
-    `source.execution_part` order.
+    `source.execution_part` order. With `as_sent=True`, each shard is read exactly as Dorsal sends it to DorsalHub.
 
     Returns: (schema_id, record_dict)
     """
-    from dorsal.file.validators.file_record import ShardedAnnotation
+    from dorsal.file.validators.file_record import ShardedAnnotation, annotation_record_payload
+
+    def dump(record: Any) -> dict[str, Any]:
+        return annotation_record_payload(record) if as_sent else record.model_dump()
 
     if not group.annotations:
         raise ValueError("Cannot reassemble an empty AnnotationGroup.")
@@ -368,7 +371,7 @@ def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
     if len(sorted_chunks) != total:
         raise ValueError(f"Incomplete group: Expected {total} chunks, got {len(sorted_chunks)}")
 
-    head_record = head.record.model_dump()
+    head_record = dump(head.record)
     strategy: ShardingStrategy | None = None
     matched_schema_id: str | None = None
 
@@ -391,7 +394,7 @@ def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
 
     if isinstance(strategy, ListBasedStrategy):
         master_list = reassembled_record[strategy.list_field]
-        chunk_records = [chunk.record.model_dump() for chunk in sorted_chunks[1:]]
+        chunk_records = [dump(chunk.record) for chunk in sorted_chunks[1:]]
         for chunk_data in chunk_records:
             items = chunk_data.get(strategy.list_field, [])
             master_list.extend(items)
@@ -406,7 +409,7 @@ def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
     elif isinstance(strategy, StringShardingStrategy):
         text_parts = [reassembled_record[strategy.text_field]]
         for chunk in sorted_chunks[1:]:
-            chunk_data = chunk.record.model_dump()
+            chunk_data = dump(chunk.record)
             part = chunk_data.get(strategy.text_field, "")
             text_parts.append(part)
 

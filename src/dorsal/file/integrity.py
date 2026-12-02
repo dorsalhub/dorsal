@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from __future__ import annotations
+import math
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 
 UNUSABLE_SCHEMA_VERSIONS = frozenset({"latest", "published"})
 REASON_DISPLAY_LIMIT = 200
+NON_FINITE_REASON = "… is not a finite number"
 
 _PUSH_CHECKED: ContextVar[dict[int, Any] | None] = ContextVar("_PUSH_CHECKED", default=None)
 
@@ -108,6 +110,23 @@ def _checked_in_this_push(item: Any) -> bool:
     return (_PUSH_CHECKED.get() or {}).get(id(item)) is item
 
 
+def _holds_non_finite_number(item: Annotation | AnnotationGroup) -> bool:
+    from dorsal.file.validators.file_record import AnnotationGroup
+
+    chunks = item.annotations if isinstance(item, AnnotationGroup) else [item]
+    pending: list[Any] = [chunk.record.__pydantic_extra__ for chunk in chunks if chunk.record is not None]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                return True
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+    return False
+
+
 def _rebuilt_group(group: AnnotationGroup, schema_name: str, record: dict[str, Any]) -> Annotation | AnnotationGroup:
     from dorsal.file.sharding import build_annotation_or_annotationgroup
 
@@ -125,7 +144,12 @@ def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple
     import oatschema
 
     from dorsal.common.validators.json_schema import shorten_text
-    from dorsal.file.validators.file_record import Annotation, AnnotationGroup, GenericFileAnnotation
+    from dorsal.file.validators.file_record import (
+        Annotation,
+        AnnotationGroup,
+        GenericFileAnnotation,
+        annotation_record_payload,
+    )
 
     if isinstance(item, list):
         problems: list[dict[str, str | None]] = []
@@ -149,12 +173,14 @@ def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple
     to_send: Any = item
     content: dict[str, Any] | None
     try:
+        if _holds_non_finite_number(item):
+            raise ValueError(NON_FINITE_REASON)
         if isinstance(item, AnnotationGroup):
             from dorsal.file.sharding import reassemble_record
 
-            _, content = reassemble_record(item)
+            _, content = reassemble_record(item, as_sent=True)
         else:
-            content = item.record.model_dump() if item.record is not None else None
+            content = annotation_record_payload(item.record) if item.record is not None else None
         if content is not None:
             checked = oatschema.check_numbers(content, schema_name, version, on_bad_number="raise")  # type: ignore[arg-type]
             if checked.converted and isinstance(item, AnnotationGroup):

@@ -425,6 +425,7 @@ class FileAnnotator:
                 if is_pydantic_model_class(validator):
                     logger.debug("Validating dict against Pydantic model.")
                     validator.model_validate(annotation_dict)
+                    return {key: value for key, value in annotation_dict.items() if value is not None}
                 elif isinstance(validator, JsonSchemaValidator):
                     logger.debug("Validating dict against JSON schema.")
                     summary = json_schema_validate_records(records=[annotation_dict], validator=validator)

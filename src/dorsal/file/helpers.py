@@ -248,7 +248,7 @@ def build_location_record(
     record_data: dict[str, Any] = {
         "type": "Feature",
         "geometry": {"type": "Point", "coordinates": [longitude, latitude]},
-        "properties": feature_properties if feature_properties else None,
+        "properties": feature_properties,
     }
 
     if id is not None:

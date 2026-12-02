@@ -32,7 +32,8 @@
   `seed` to its string; a sharded record that needs converting is sharded again), and the annotation you hold isn't
   changed. If any fails, the push raises `RejectedAnnotationError` and nothing is sent. The check reads every value,
   so pushing a large record, such as an extraction with hundreds of thousands of blocks, takes noticeably longer than
-  before.
+  before. The check reads each annotation exactly as it is sent, as JSON. An annotation holding NaN or ±infinity,
+  which JSON can't carry, is refused rather than sent with `null` in its place.
 - **Cached records are used only if they were made under the current rules.** Each record in the local cache records
   what it was made under: a cache version Dorsal raises whenever it changes what a scan stores, the installed
   `oatschema` version, Dorsal's default OATS version, the value of `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`, the pipeline
@@ -67,6 +68,7 @@
   the other: the file is scanned again.
 - `dorsal push <dir> --dry-run --json` prints what would be pushed as JSON.
 - `OpenSchemaValidator.check_numbers()`, also on the validator `make_schema_validator` returns for an OATS schema.
+- `reassemble_record(group, as_sent=True)` reads each shard exactly as Dorsal sends it to DorsalHub.
 
 ### Changed
 - `oatschema-adapters` 0.2.0 changes some output (see its changelog). Document TSV gains a `polygon` column, and a
@@ -79,8 +81,17 @@
   them against the bundled schemas.
 - `validate_dataset_records` validates records and doesn't check their numbers, since it keeps no records. Use
   `OpenSchemaValidator.check_numbers()` for that.
+- `LocalFile.add_location()` and `build_location_record()` with no properties build `"properties": {}` instead of
+  `"properties": null`. Both are valid GeoJSON, and DorsalHub accepts `{}`.
 
 ### Fixed
+- An annotation record keeps a null at its top level. Dorsal used to drop the key when it stored, cached, saved,
+  exported or pushed the record, so a valid record could become invalid: OATS `geolocation` requires `geometry` and
+  `properties`, either of which may be null, as RFC 7946 defines them. Records are now stored, cached, saved with
+  `to_json`/`save`, loaded with `from_json`, shown with `--json` and pushed with exactly the keys and values they were
+  validated with, whether `exclude_none` is set or not. This covers every annotation except Dorsal's core `file/*`
+  records; those, the annotation's own fields (`source`, `group` and so on) and records made by a Pydantic validator
+  still leave out values that are None. A record without a top-level null is serialized exactly as before.
 - `dorsal index build --force` stores the records it makes, so every file it counts as newly added can be found with
   `dorsal index search`. It used to scan without storing anything.
 - `LocalFile.upgrade_file_record()` runs the file's own pipeline and `on_bad_number`, as do files from
