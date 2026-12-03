@@ -134,7 +134,7 @@ def _extract_audio(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
     eav: list[RawEAVTuple] = []
     if "text" in rec:
         fts.append(rec["text"])
-    for seg in rec.get("segments", []):
+    for seg in rec.get("segments") or []:
         if isinstance(seg, dict) and "text" in seg:
             fts.append(seg["text"])
     eav.append(("language", rec.get("language")))
@@ -147,7 +147,7 @@ def _extract_classification(rec: dict[str, Any]) -> tuple[list[str], list[RawEAV
     fts: list[str] = []
     eav: list[RawEAVTuple] = []
     eav.append(("target", rec.get("target")))
-    for label_obj in rec.get("labels", []):
+    for label_obj in rec.get("labels") or []:
         if isinstance(label_obj, dict):
             eav.append(("label", label_obj.get("label")))
     return fts, eav
@@ -157,7 +157,7 @@ def _extract_classification(rec: dict[str, Any]) -> tuple[list[str], list[RawEAV
 def _extract_doc(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
     fts: list[str] = []
     eav: list[RawEAVTuple] = []
-    for block in rec.get("blocks", []):
+    for block in rec.get("blocks") or []:
         if isinstance(block, dict) and "text" in block:
             fts.append(block["text"])
     return fts, eav
@@ -167,7 +167,7 @@ def _extract_doc(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
 def _extract_entity(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
     fts: list[str] = []
     eav: list[RawEAVTuple] = []
-    for entity in rec.get("entities", []):
+    for entity in rec.get("entities") or []:
         if isinstance(entity, dict):
             if "text" in entity:
                 fts.append(entity["text"])
@@ -220,7 +220,7 @@ def _extract_llm(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
 def _extract_obj(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
     fts: list[str] = []
     eav: list[RawEAVTuple] = []
-    for obj in rec.get("objects", []):
+    for obj in rec.get("objects") or []:
         if isinstance(obj, dict):
             eav.append(("label", obj.get("label")))
     return fts, eav
@@ -232,7 +232,7 @@ def _extract_regression(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTupl
     eav: list[RawEAVTuple] = []
     eav.append(("target", rec.get("target")))
     eav.append(("unit", rec.get("unit")))
-    for point in rec.get("points", []):
+    for point in rec.get("points") or []:
         if isinstance(point, dict):
             eav.append(("regression_value", point.get("value")))
     return fts, eav
@@ -246,10 +246,10 @@ def _extract_arxiv(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
         fts.append(rec["title"])
     if "abstract" in rec:
         fts.append(rec["abstract"])
-    for author in rec.get("authors", []):
+    for author in rec.get("authors") or []:
         fts.append(author)
         eav.append(("author", author))
-    for category in rec.get("categories", []):
+    for category in rec.get("categories") or []:
         eav.append(("category", category))
     eav.append(("arxiv_id", rec.get("arxiv_id")))
     eav.append(("doi", rec.get("doi")))
@@ -489,7 +489,7 @@ def _extract_ranking(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]
     eav: list[RawEAVTuple] = []
     if "query" in rec:
         fts.append(rec["query"])
-    for result in rec.get("results", []):
+    for result in rec.get("results") or []:
         if isinstance(result, dict):
             if "title" in result:
                 fts.append(result["title"])
@@ -504,7 +504,7 @@ def _extract_ranking(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]
 def _extract_temporal_segmentation(rec: dict[str, Any]) -> tuple[list[str], list[RawEAVTuple]]:
     fts: list[str] = []
     eav: list[RawEAVTuple] = []
-    for segment in rec.get("segments", []):
+    for segment in rec.get("segments") or []:
         if isinstance(segment, dict):
             if "title" in segment:
                 fts.append(segment["title"])

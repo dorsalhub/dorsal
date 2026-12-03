@@ -125,7 +125,15 @@ def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple
     import oatschema
 
     from dorsal.common.validators.json_schema import shorten_text
-    from dorsal.file.validators.file_record import Annotation, AnnotationGroup, GenericFileAnnotation
+    from dorsal.file.validators.file_record import (
+        Annotation,
+        AnnotationGroup,
+        GenericFileAnnotation,
+        annotation_record_payload,
+    )
+
+    def as_sent(record: Any) -> dict[str, Any]:
+        return annotation_record_payload(record, mode="python")
 
     if isinstance(item, list):
         problems: list[dict[str, str | None]] = []
@@ -150,11 +158,11 @@ def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple
     content: dict[str, Any] | None
     try:
         if isinstance(item, AnnotationGroup):
-            from dorsal.file.sharding import reassemble_record
+            from dorsal.file.sharding import _reassemble_record
 
-            _, content = reassemble_record(item)
+            _, content = _reassemble_record(item, as_sent)
         else:
-            content = item.record.model_dump() if item.record is not None else None
+            content = as_sent(item.record) if item.record is not None else None
         if content is not None:
             checked = oatschema.check_numbers(content, schema_name, version, on_bad_number="raise")  # type: ignore[arg-type]
             if checked.converted and isinstance(item, AnnotationGroup):

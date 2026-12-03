@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import copy
 import json
-from typing import Any, Protocol, Type, TYPE_CHECKING, runtime_checkable
+from typing import Any, Callable, Protocol, Type, TYPE_CHECKING, runtime_checkable
 from uuid import uuid4
 
 from dorsal.common.constants import ANNOTATION_MAX_SIZE_BYTES
@@ -347,6 +347,10 @@ def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
 
     Returns: (schema_id, record_dict)
     """
+    return _reassemble_record(group, lambda record: record.model_dump())
+
+
+def _reassemble_record(group: AnnotationGroup, dump: Callable[[Any], dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     from dorsal.file.validators.file_record import ShardedAnnotation
 
     if not group.annotations:
@@ -368,7 +372,7 @@ def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
     if len(sorted_chunks) != total:
         raise ValueError(f"Incomplete group: Expected {total} chunks, got {len(sorted_chunks)}")
 
-    head_record = head.record.model_dump()
+    head_record = dump(head.record)
     strategy: ShardingStrategy | None = None
     matched_schema_id: str | None = None
 
@@ -391,7 +395,7 @@ def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
 
     if isinstance(strategy, ListBasedStrategy):
         master_list = reassembled_record[strategy.list_field]
-        chunk_records = [chunk.record.model_dump() for chunk in sorted_chunks[1:]]
+        chunk_records = [dump(chunk.record) for chunk in sorted_chunks[1:]]
         for chunk_data in chunk_records:
             items = chunk_data.get(strategy.list_field, [])
             master_list.extend(items)
@@ -406,7 +410,7 @@ def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
     elif isinstance(strategy, StringShardingStrategy):
         text_parts = [reassembled_record[strategy.text_field]]
         for chunk in sorted_chunks[1:]:
-            chunk_data = chunk.record.model_dump()
+            chunk_data = dump(chunk.record)
             part = chunk_data.get(strategy.text_field, "")
             text_parts.append(part)
 

@@ -3280,7 +3280,12 @@ class DorsalClient:
         """
         schema_id = resolve_schema_id(schema_id)
         from dorsal.client.validators import AnnotationIndexResult
-        from dorsal.file.validators.file_record import Annotation, AnnotationGroup
+        from dorsal.file.validators.file_record import (
+            Annotation,
+            AnnotationGroup,
+            GenericFileAnnotation,
+            annotation_record_payload,
+        )
 
         logger.debug(
             "Client: add_file_annotation called for hash '%s', dataset '%s'.",
@@ -3303,6 +3308,11 @@ class DorsalClient:
         target_url = self._make_add_file_annotation_url(validated_hash, namespace, name)
         params = {"overwrite": overwrite}
         request_body = annotation.model_dump(mode="json")
+        chunk_bodies = request_body["annotations"] if isinstance(annotation, AnnotationGroup) else [request_body]
+        chunks = annotation.annotations if isinstance(annotation, AnnotationGroup) else [annotation]
+        for chunk_body, chunk in zip(chunk_bodies, chunks, strict=True):
+            if isinstance(chunk.record, GenericFileAnnotation):
+                chunk_body["record"] = annotation_record_payload(chunk.record)
 
         try:
             headers = self._make_request_headers(api_key=api_key)

@@ -28,8 +28,11 @@ from pydantic import (
     Field,
     HttpUrl,
     NonNegativeInt,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -66,9 +69,41 @@ class GenericFileAnnotation(BaseModel):
 
     Used in `LocalFile._add_annotation` when the annotation being added is a dictionary.
 
+    Serializing a record keeps its null values, even with `exclude_none=True`.
     """
 
     model_config = ConfigDict(extra="allow")
+
+    @model_serializer(mode="wrap")
+    def _keep_null_keys(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> dict[str, Any]:
+        extras = self.__pydantic_extra__ or {}
+        include, exclude = info.include, info.exclude
+        if include is None and exclude is None and not info.exclude_unset and not info.exclude_defaults:
+            return extras
+        dumped: dict[str, Any] = handler(self)
+        if not info.exclude_none or len(dumped) == len(extras):
+            return dumped
+        restored = {
+            key
+            for key, value in extras.items()
+            if value is None
+            and key not in dumped
+            and (include is None or key in include)
+            and not (
+                exclude is not None
+                and key in exclude
+                and (isinstance(exclude, set) or exclude[key] is True or exclude[key] is Ellipsis)
+            )
+            and not (info.exclude_unset and key not in self.model_fields_set)
+        }
+        if not restored:
+            return dumped
+        return {key: dumped[key] if key in dumped else None for key in extras if key in dumped or key in restored}
+
+
+def annotation_record_payload(record: BaseModel, *, mode: Literal["json", "python"] = "json") -> dict[str, Any]:
+    """Return an annotation record exactly as Dorsal sends it to DorsalHub, or with `mode="python"`, as Python values."""
+    return record.model_dump(mode=mode, by_alias=True, exclude_none=True)
 
 
 class AnnotationGroupInfo(BaseModel):

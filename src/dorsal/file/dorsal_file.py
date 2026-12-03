@@ -3212,7 +3212,7 @@ class LocalFile(_DorsalFile):
             path: The file path to write to.
             indent: JSON indentation level.
             by_alias: Whether to use field aliases (required for correct schema loading).
-            exclude_none: Whether to exclude fields with None values.
+            exclude_none: Whether to exclude fields with None values. Annotation records keep their null values.
 
         Raises:
             IOError: If the file cannot be written.
