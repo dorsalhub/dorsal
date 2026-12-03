@@ -28,12 +28,13 @@
 - **Every push checks every OATS annotation.** Before anything is uploaded, each OATS annotation in the push goes
   through `check_numbers(..., on_bad_number="raise")` at its `schema_version`, whatever happened to it before:
   scanned, read from the local cache, added with `add_*`, loaded with `LocalFile.from_json`, edited in place, or built
-  by hand and sent with `DorsalClient`. It is sent as the check converts it (`-0.0` to `0.0`, at 0.9.0 an integer
-  `seed` to its string; a sharded record that needs converting is sharded again), and the annotation you hold isn't
-  changed. If any fails, the push raises `RejectedAnnotationError` and nothing is sent. The check reads every value,
-  so pushing a large record, such as an extraction with hundreds of thousands of blocks, takes noticeably longer than
-  before. The check reads each annotation exactly as it is sent, as JSON. An annotation holding NaN or ±infinity,
-  which JSON can't carry, is refused rather than sent with `null` in its place.
+  by hand and sent with `DorsalClient`. It is sent as the check converts it (numpy values to Python ones, `-0.0` to
+  `0.0`, at 0.9.0 an integer `seed` to its string; a sharded record that needs converting is sharded again), and the
+  annotation you hold isn't changed. If any fails, the push raises `RejectedAnnotationError` and nothing is sent. The
+  check reads every value, so pushing a large record, such as an extraction with hundreds of thousands of blocks,
+  takes noticeably longer than before. It reads the same keys and values that are sent, top-level nulls included. A
+  value with no exact JSON form, such as a `Decimal`, a `datetime` or a `UUID`, is refused, and so is NaN or
+  ±infinity. A numpy value in a record that is already split into shards is refused rather than converted.
 - **Cached records are used only if they were made under the current rules.** Each record in the local cache records
   what it was made under: a cache version Dorsal raises whenever it changes what a scan stores, the installed
   `oatschema` version, Dorsal's default OATS version, the value of `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`, the pipeline
@@ -68,7 +69,6 @@
   the other: the file is scanned again.
 - `dorsal push <dir> --dry-run --json` prints what would be pushed as JSON.
 - `OpenSchemaValidator.check_numbers()`, also on the validator `make_schema_validator` returns for an OATS schema.
-- `reassemble_record(group, as_sent=True)` reads each shard exactly as Dorsal sends it to DorsalHub.
 
 ### Changed
 - `oatschema-adapters` 0.2.0 changes some output (see its changelog). Document TSV gains a `polygon` column, and a

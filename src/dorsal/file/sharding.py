@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import copy
 import json
-from typing import Any, Protocol, Type, TYPE_CHECKING, runtime_checkable
+from typing import Any, Callable, Protocol, Type, TYPE_CHECKING, runtime_checkable
 from uuid import uuid4
 
 from dorsal.common.constants import ANNOTATION_MAX_SIZE_BYTES
@@ -338,19 +338,20 @@ def _record_fits_strategy(schema_id: str, strategy: ShardingStrategy, record: di
     return False
 
 
-def reassemble_record(group: AnnotationGroup, *, as_sent: bool = False) -> tuple[str, dict[str, Any]]:
+def reassemble_record(group: AnnotationGroup) -> tuple[str, dict[str, Any]]:
     """
     Reassembles a sharded AnnotationGroup into a single atomic record, joining its shards in `group.index` order.
 
     For a record that was also split into parts, reassemble each part's group, then join the parts' lists in
-    `source.execution_part` order. With `as_sent=True`, each shard is read exactly as Dorsal sends it to DorsalHub.
+    `source.execution_part` order.
 
     Returns: (schema_id, record_dict)
     """
-    from dorsal.file.validators.file_record import ShardedAnnotation, annotation_record_payload
+    return _reassemble_record(group, lambda record: record.model_dump())
 
-    def dump(record: Any) -> dict[str, Any]:
-        return annotation_record_payload(record) if as_sent else record.model_dump()
+
+def _reassemble_record(group: AnnotationGroup, dump: Callable[[Any], dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+    from dorsal.file.validators.file_record import ShardedAnnotation
 
     if not group.annotations:
         raise ValueError("Cannot reassemble an empty AnnotationGroup.")

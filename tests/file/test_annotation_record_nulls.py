@@ -17,12 +17,15 @@ import json
 import math
 import os
 import re
+import uuid
 import warnings
+from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import oatschema
 import pytest
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typer.testing import CliRunner
 
 from dorsal.client import DorsalClient
@@ -380,7 +383,7 @@ def _capture_checked(mocker) -> list[dict[str, Any]]:
     real = oatschema.check_numbers
 
     def capture(record, *args, **kwargs):
-        checked.append(copy.deepcopy(record))
+        checked.append(json.loads(json.dumps(record)))
         return real(record, *args, **kwargs)
 
     mocker.patch.object(oatschema, "check_numbers", side_effect=capture)
@@ -598,16 +601,6 @@ def test_a_dumped_record_shares_nothing_with_the_record():
     assert record.model_dump() == {"data": {"a": [1, {"b": None}]}, "where": None}
 
 
-def test_reassemble_record_reads_values_as_held_unless_asked_for_what_is_sent():
-    group = _sharded_group()
-
-    _, held = reassemble_record(group)
-    _, sent = reassemble_record(group, as_sent=True)
-
-    assert held["blocks"][-1]["polygon"] == ({"x": 0, "y": 0}, {"x": 1, "y": 0}, {"x": 1, "y": 1})
-    assert sent["blocks"][-1]["polygon"] == [{"x": 0, "y": 0}, {"x": 1, "y": 0}, {"x": 1, "y": 1}]
-
-
 def test_a_manual_dict_checked_by_a_pydantic_validator_still_leaves_out_its_nulls():
     [annotation], _ = FILE_ANNOTATOR.make_checked_manual_annotation(
         annotation=dict(GEO["properties"]),
@@ -670,3 +663,261 @@ def test_run_model_and_export_record_give_the_record_with_its_nulls(target, outp
     assert result.model_dump(exclude_none=True)["records"] == [GEO["both"]]
     exported = export_record(GenericFileAnnotation(**GEO["both"]), "geolocation", "json", schema_version="0.8.0")
     assert json.loads(exported) == GEO["both"]
+
+
+EDITABLE = {"type": "Feature", "geometry": POINT, "properties": {"name": "x"}}
+NUMPY_SENT = {"int64": 3, "float32": 1.5}
+NOT_JSON = {"decimal": Decimal("1.5"), "datetime": datetime(2020, 1, 1), "uuid": uuid.UUID(int=1)}
+NOT_FINITE = {"nan": math.nan, "inf": math.inf, "-inf": -math.inf}
+REFUSED = {
+    **{kind: "no exact JSON form" for kind in NOT_JSON},
+    **{kind: "is not a finite number" for kind in NOT_FINITE},
+}
+VALUE_KINDS = [*NUMPY_SENT, *REFUSED]
+
+
+def _value(kind: str) -> Any:
+    if kind in NOT_JSON:
+        return NOT_JSON[kind]
+    if kind in NOT_FINITE:
+        return NOT_FINITE[kind]
+    np = pytest.importorskip("numpy")
+    return {"int64": np.int64(3), "float32": np.float32(1.5)}[kind]
+
+
+def _edit_geolocation(record: FileRecordStrict, value: Any) -> None:
+    for annotation in record.annotations.__pydantic_extra__["open/geolocation"]:
+        annotation.record.properties["x"] = value
+
+
+def _pushes_as_main_did(kind: str, push, sent, hub) -> None:
+    if kind in NUMPY_SENT:
+        push()
+        values = sent()
+        assert values and all(value == NUMPY_SENT[kind] for value in values)
+        assert all(type(value) is type(NUMPY_SENT[kind]) for value in values)
+        return
+    with pytest.raises(RejectedAnnotationError) as err:
+        push()
+    assert all(REFUSED[kind] in problem["reason"] for problem in err.value.problems)
+    assert hub.request_history == []
+
+
+def _sent_x(hub) -> list[Any]:
+    return [record["properties"]["x"] for record in _batch_records(hub)]
+
+
+def _edited_local_file(target, client, kind: str) -> LocalFile:
+    local_file = LocalFile(target, client=client, model_runner_pipeline=[], use_cache=False)
+    local_file.add_annotation("geolocation", copy.deepcopy(EDITABLE), source="me", schema_version="0.8.0")
+    _edit_geolocation(local_file.model, _value(kind))
+    return local_file
+
+
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_a_push_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(target, client, hub, kind):
+    local_file = _edited_local_file(target, client, kind)
+
+    _pushes_as_main_did(kind, local_file.push, lambda: _sent_x(hub), hub)
+
+
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_a_heavy_push_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(
+    target, client, hub, mocker, kind
+):
+    local_file = _edited_local_file(target, client, kind)
+    _heavy(mocker)
+
+    def sent() -> list[Any]:
+        return [
+            request.json()["record"]["properties"]["x"]
+            for request in hub.request_history
+            if request.path.endswith("/open/geolocation")
+        ]
+
+    _pushes_as_main_did(kind, local_file.push, sent, hub)
+
+
+@pytest.mark.parametrize("heavy", [False, True], ids=["batch", "heavy"])
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_a_sharded_push_refuses_numpy_values_and_values_json_has_no_exact_form_for(
+    target, client, hub, mocker, kind, heavy
+):
+    local_file = LocalFile(target, client=client, model_runner_pipeline=[], use_cache=False)
+    group = _sharded_group()
+    group.annotations[-1].record.blocks[-1]["attributes"] = {"x": _value(kind)}
+    local_file.model.annotations.__pydantic_extra__["open/document-extraction"] = [group]
+    if heavy:
+        _heavy(mocker)
+
+    def sent() -> list[Any]:
+        bodies = [
+            request.json() for request in hub.request_history if request.path.endswith("/open/document-extraction")
+        ] + [
+            record["annotations"]["open/document-extraction"][0]
+            for request in hub.request_history
+            if request.path.endswith("/files/private")
+            for record in request.json()
+            if "open/document-extraction" in record["annotations"]
+        ]
+        return [_sent_group(body)["blocks"][-1]["attributes"]["x"] for body in bodies]
+
+    if kind in REFUSED:
+        _pushes_as_main_did(kind, local_file.push, sent, hub)
+        return
+    with pytest.raises(RejectedAnnotationError) as err:
+        local_file.push()
+    assert f"Unable to serialize unknown type: <class 'numpy.{kind}'>" in err.value.problems[0]["reason"]
+    assert hub.request_history == []
+
+
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_the_client_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(client, hub, kind):
+    annotation = Annotation(
+        record=copy.deepcopy(EDITABLE), source=SOURCE, schema_id="open/geolocation", schema_version="0.8.0"
+    )
+    annotation.record.properties["x"] = _value(kind)
+
+    def push() -> None:
+        client.add_file_annotation(file_hash="a" * 64, schema_id="geolocation", annotation=annotation)
+
+    _pushes_as_main_did(
+        kind, push, lambda: [request.json()["record"]["properties"]["x"] for request in hub.request_history], hub
+    )
+
+
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_the_client_batch_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(
+    target, client, hub, kind
+):
+    local_file = _edited_local_file(target, client, kind)
+
+    def push() -> None:
+        client.index_private_file_records(file_records=[local_file.model])
+
+    _pushes_as_main_did(kind, push, lambda: _sent_x(hub), hub)
+
+
+def _edited_before_the_check(mocker, value: Any) -> None:
+    from dorsal.client import dorsal_client
+    from dorsal.file import integrity
+
+    real = integrity.check_record_schema_versions
+    edited = False
+
+    def edit_then_check(records, *args, **kwargs):
+        nonlocal edited
+        if not edited:
+            records = list(records)
+            for record in records:
+                _edit_geolocation(record, value)
+            edited = True
+        return real(records, *args, **kwargs)
+
+    mocker.patch.object(integrity, "check_record_schema_versions", side_effect=edit_then_check)
+    mocker.patch.object(dorsal_client, "check_record_schema_versions", side_effect=edit_then_check)
+
+
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_index_file_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(
+    target, client, hub, mocker, output, kind
+):
+    output(EDITABLE)
+    reader = MetadataReader(model_config=[_step(schema_version="0.8.0")], client=client)
+    _edited_before_the_check(mocker, _value(kind))
+
+    _pushes_as_main_did(kind, lambda: reader.index_file(target), lambda: _sent_x(hub), hub)
+
+
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_index_directory_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(
+    data_dir, client, hub, mocker, output, kind
+):
+    output(EDITABLE)
+    reader = MetadataReader(model_config=[_step(schema_version="0.8.0")], client=client)
+    _edited_before_the_check(mocker, _value(kind))
+
+    _pushes_as_main_did(kind, lambda: reader.index_directory(str(data_dir)), lambda: _sent_x(hub), hub)
+
+
+@pytest.mark.parametrize("kind", VALUE_KINDS)
+def test_a_collection_push_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(
+    data_dir, client, hub, mocker, output, kind
+):
+    output(EDITABLE)
+    collection = LocalFileCollection(
+        str(data_dir), client=client, model_runner_pipeline=[_step(schema_version="0.8.0")], use_cache=False
+    )
+    _edited_before_the_check(mocker, _value(kind))
+
+    _pushes_as_main_did(kind, collection.push, lambda: _sent_x(hub), hub)
+
+
+class Nested(BaseModel):
+    a: int | None = None
+    b_field: int = Field(2, alias="bAlias")
+
+
+NESTED_SENT = {"bAlias": 2}
+
+
+class Box(BaseModel):
+    x: float = 0.0
+    y: float = 0.0
+    box_width: float = Field(1.0, alias="width")
+    height: float = 1.0
+    note: str | None = None
+
+
+BOX_SENT = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+
+
+def _with_a_nested_model(record: GenericFileAnnotation) -> None:
+    record.properties["x"] = Nested(bAlias=2)
+
+
+@pytest.mark.parametrize("heavy", [False, True], ids=["batch", "heavy"])
+def test_the_push_check_reads_a_nested_model_as_it_is_sent(target, client, hub, mocker, heavy):
+    local_file = LocalFile(target, client=client, model_runner_pipeline=[], use_cache=False)
+    local_file.add_annotation("geolocation", copy.deepcopy(EDITABLE), source="me", schema_version="0.8.0")
+    _with_a_nested_model(local_file.get_annotations("geolocation")[0].record)
+    checked = _capture_checked(mocker)
+    if heavy:
+        _heavy(mocker)
+
+    local_file.push()
+
+    sent = [hub.request_history[1].json()["record"]] if heavy else _batch_records(hub)
+    assert [record["properties"]["x"] for record in checked] == [sent[0]["properties"]["x"]] == [NESTED_SENT]
+
+
+def test_the_client_check_reads_a_nested_model_as_it_is_sent(client, hub, mocker):
+    annotation = Annotation(
+        record=copy.deepcopy(EDITABLE), source=SOURCE, schema_id="open/geolocation", schema_version="0.8.0"
+    )
+    _with_a_nested_model(annotation.record)
+    checked = _capture_checked(mocker)
+
+    client.add_file_annotation(file_hash="a" * 64, schema_id="geolocation", annotation=annotation)
+
+    assert checked[0]["properties"]["x"] == hub.request_history[0].json()["record"]["properties"]["x"] == NESTED_SENT
+
+
+@pytest.mark.parametrize("heavy", [False, True], ids=["batch", "heavy"])
+def test_the_sharded_check_reads_a_nested_model_as_it_is_sent(target, client, hub, mocker, heavy):
+    local_file = LocalFile(target, client=client, model_runner_pipeline=[], use_cache=False)
+    group = _sharded_group()
+    group.annotations[-1].record.blocks[-1]["box"] = Box()
+    local_file.model.annotations.__pydantic_extra__["open/document-extraction"] = [group]
+    checked = _capture_checked(mocker)
+    if heavy:
+        _heavy(mocker)
+
+    local_file.push()
+
+    if heavy:
+        sent_body = hub.request_history[1].json()
+    else:
+        sent_body = hub.request_history[0].json()[0]["annotations"]["open/document-extraction"][0]
+    sent = _sent_group(sent_body)["blocks"][-1]["box"]
+    assert checked[0]["blocks"][-1]["box"] == sent == BOX_SENT

@@ -101,9 +101,9 @@ class GenericFileAnnotation(BaseModel):
         return {key: dumped[key] if key in dumped else None for key in extras if key in dumped or key in restored}
 
 
-def annotation_record_payload(record: BaseModel) -> dict[str, Any]:
-    """Return an annotation record exactly as Dorsal sends it to DorsalHub."""
-    return record.model_dump(mode="json", by_alias=True, exclude_none=True)
+def annotation_record_payload(record: BaseModel, *, mode: Literal["json", "python"] = "json") -> dict[str, Any]:
+    """Return an annotation record exactly as Dorsal sends it to DorsalHub, or with `mode="python"`, as Python values."""
+    return record.model_dump(mode=mode, by_alias=True, exclude_none=True)
 
 
 class AnnotationGroupInfo(BaseModel):
