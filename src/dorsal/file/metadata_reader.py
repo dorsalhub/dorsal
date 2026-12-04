@@ -266,7 +266,7 @@ class MetadataReader:
                         record = RecordClass.model_validate_json(cached_record.record_json)
                         record.source = "cache"
                         logger.debug("Cache hit for file: %s", abspath)
-                        self._model_runner.number_changes.pop(file_path, None)
+                        self._model_runner._start_file()
                         if cached_changes:
                             self._model_runner.number_changes[file_path] = cached_changes
                         return record
@@ -329,7 +329,8 @@ class MetadataReader:
         calculate_hashes: bool = True,
     ) -> tuple[list[FileRecord | FileRecordStrict], dict[str, str]]:
         """
-        Scan directory, and sends each file through the ModelRunner pipeline.
+        Scan directory, and sends each file through this reader's own pipeline (`model_config`), with its
+        `on_bad_number` and cache rules.
 
         NOTE: When duplicates are ignored, this returned map intentionally contains only the path of the *first* file
               encountered for each hash
@@ -873,7 +874,8 @@ class MetadataReader:
 
         This method performs a complete workflow:
         1. Scans the directory for files.
-        2. Runs the metadata extraction pipeline on each unique file.
+        2. Runs this reader's own pipeline (`model_config`), with its `on_bad_number` and cache rules, on each
+           unique file.
         3. Indexes the records to DorsalHub in managed batches.
 
         This method supports two modes of operation via `fail_fast`:
@@ -983,9 +985,9 @@ class MetadataReader:
     ) -> FileIndexResponse:
         """Processes a single file and immediately indexes it to DorsalHub.
 
-        This method provides a complete "read and push" workflow for a single
-        file. It runs the metadata extraction pipeline and then uploads the
-        resulting record to DorsalHub.
+        This method provides a complete "read and push" workflow for a single file. It runs this reader's own
+        pipeline (`model_config`), with its `on_bad_number` and cache rules, and then uploads the resulting record to
+        DorsalHub.
 
         Example:
             ```python
@@ -1141,10 +1143,9 @@ class MetadataReader:
     ) -> list[LocalFile] | tuple[list[LocalFile], list[str]]:
         """Scans a directory and runs the pipeline on all found files.
 
-        This method discovers all files within a given directory (and optionally
-        its subdirectories), runs the metadata extraction pipeline on each one,
-        and returns a list of the resulting `LocalFile` objects. This is an
-        offline operation.
+        This method discovers all files within a given directory (and optionally its subdirectories), runs this
+        reader's own pipeline (`model_config`), with its `on_bad_number` and cache rules, on each one, and returns a
+        list of the resulting `LocalFile` objects. This is an offline operation.
 
         This method utilizes the internal `ModelRunner` instance of this
         `MetadataReader` (via `_get_or_create_record`), ensuring that any custom
@@ -1317,9 +1318,9 @@ class MetadataReader:
     ) -> LocalFile:
         """Runs the metadata extraction pipeline on a single file.
 
-        This method processes a single local file through the configured
-        `ModelRunner` pipeline, generating all its metadata. This is an
-        offline operation that does not contact the DorsalHub API.
+        This method processes a single local file through this reader's own pipeline (`model_config`), with its
+        `on_bad_number` and cache rules, generating all its metadata. This is an offline operation that does not
+        contact the DorsalHub API.
 
         Example:
             ```python
@@ -1351,6 +1352,21 @@ class MetadataReader:
         """
         logger.debug("Starting file read for: %s", file_path)
         try:
+            processing_path = file_path
+            if follow_symlinks:
+                try:
+                    resolved = pathlib.Path(file_path).resolve()
+                    if resolved.exists():
+                        processing_path = str(resolved)
+                except (OSError, RuntimeError) as err:
+                    logger.debug("Failed to resolve symlink: %s - %s", file_path, err)
+            record = self._get_or_create_record(
+                file_path=processing_path,
+                skip_cache=skip_cache,
+                overwrite_cache=overwrite_cache,
+                follow_symlinks=follow_symlinks,
+                calculate_hashes=calculate_hashes,
+            )
             local_file_obj = self._file_class(
                 file_path=file_path,
                 client=self._client_instance,
@@ -1358,9 +1374,12 @@ class MetadataReader:
                 overwrite_cache=overwrite_cache,
                 offline=self.offline,
                 follow_symlinks=follow_symlinks,
+                _file_record=record,
                 calculate_hashes=calculate_hashes,
                 on_bad_number=self.on_bad_number,
+                _number_changes=self._model_runner.number_changes.pop(processing_path, None),
             )
+            local_file_obj._metadata_reader = self
         except FileNotFoundError:
             logger.error("File not found for reading: %s", file_path)
             raise

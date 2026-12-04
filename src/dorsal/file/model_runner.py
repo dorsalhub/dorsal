@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any, Callable, NamedTuple, Sequence, Type, TYPE_CHECKING, TypeVar, cast
 import uuid
@@ -183,6 +184,16 @@ def _warn_deprecated_pipeline_schema_ids(pipeline: list[dict[str, Any]], source:
         logger.warning("Model pipeline (%s): %s", source, deprecated_schema_id_message(cast(str, schema_id)))
 
 
+class _FileState(threading.local):
+    def __init__(self) -> None:
+        self.number_changes: dict[str, list[NumberChanges]] = {}
+        self.errors: dict[str, "RunModelResult"] = {}
+        self.depth = 0
+
+    def __reduce__(self) -> tuple[type["_FileState"], tuple[()]]:
+        return (_FileState, ())
+
+
 class ModelRunner:
     exclude_none: bool = True
 
@@ -228,9 +239,8 @@ class ModelRunner:
         self.pipeline_config = pipeline_config
         self.debug = debug
         self.time_taken: dict[str, float] = {}
-        self.errors: dict[str, str] = {}
         self.on_bad_number: OnBadNumber = check_on_bad_number(on_bad_number)
-        self.number_changes: dict[str, list[NumberChanges]] = {}
+        self._file_state = _FileState()
 
         self.pre_model = self._load_pre_pipeline_model_step()
 
@@ -751,6 +761,19 @@ class ModelRunner:
                     }
                 )
                 continue
+            except Exception as err:
+                logger.error("Unexpected %s validating record at index %d.", type(err).__name__, index)
+                errors.append(
+                    {
+                        "record_index": index,
+                        "record_preview": preview_record(record),
+                        "path": [],
+                        "validator": "unknown_error",
+                        "error_message": "An unexpected error occurred during this record's validation: "
+                        + shorten_text(str(err), ERROR_MESSAGE_LIMIT),
+                    }
+                )
+                continue
             checked.extend(result.records)
             dropped.extend(item.model_copy(update={"record": index}) for item in result.dropped)
             converted.extend(item.model_copy(update={"record": index}) for item in result.converted)
@@ -1175,7 +1198,6 @@ class ModelRunner:
 
                 final_results.append(RunModelResult(**result_data))
 
-            self._record_number_changes(file_path, final_results)
             return final_results
 
         except ModelRunnerConfigError:
@@ -1294,14 +1316,52 @@ class ModelRunner:
             if not os.path.isfile(file_path) and not os.path.islink(file_path):
                 raise FileNotFoundError(f"Cannot process: {file_path}")
 
+    @property
+    def number_changes(self) -> dict[str, list[NumberChanges]]:
+        """
+        Values dropped, converted or rejected in OATS records, by file path, for the file this thread ran last.
+
+        Each thread sees only its own files. A thread's next `run` replaces them.
+        """
+        return self._file_state.number_changes
+
+    @property
+    def errors(self) -> dict[str, "RunModelResult"]:
+        """
+        The result of a pipeline model that failed, by file path, for the file this thread ran last.
+
+        Each thread sees only its own files. A thread's next `run` replaces them.
+        """
+        return self._file_state.errors
+
+    def _start_file(self) -> None:
+        if self._file_state.depth == 0:
+            self._file_state.number_changes.clear()
+            self._file_state.errors.clear()
+
     def run(
+        self, file_path: str, follow_symlinks: bool = True, calculate_hashes: bool = True
+    ) -> "FileRecord | FileRecordStrict":
+        """
+        Run the base model and the pipeline on `file_path`, and return its record.
+
+        `number_changes` and `errors` then hold this file's entries, until this thread runs another file. A scan
+        started inside this run, by a model on the same thread, adds its file's entries to them.
+        """
+        self._start_file()
+        self._file_state.depth += 1
+        try:
+            return self._run_file(file_path, follow_symlinks=follow_symlinks, calculate_hashes=calculate_hashes)
+        finally:
+            self._file_state.depth -= 1
+
+    def _run_file(
         self, file_path: str, follow_symlinks: bool = True, calculate_hashes: bool = True
     ) -> "FileRecord | FileRecordStrict":
         from dorsal.file.configs.model_runner import RunModelResult
         from dorsal.file.validators.base import FileCoreValidationModel, FileCoreValidationModelStrict
 
         logger.debug("Starting model execution pipeline for file: %s", file_path)
-        self.number_changes.pop(file_path, None)
         self._validate_file_path(file_path, follow_symlinks)
 
         all_model_results: "list[RunModelResult]" = []
@@ -1333,6 +1393,7 @@ class ModelRunner:
             options=base_options,
             follow_symlinks=follow_symlinks,
         )
+        self._record_number_changes(file_path, base_model_results)
 
         base_model_result = base_model_results[0]
         if base_model_result.error:
@@ -1438,6 +1499,7 @@ class ModelRunner:
                         ignore_linter_errors=step_config.ignore_linter_errors,
                         follow_symlinks=follow_symlinks,
                     )
+                    self._record_number_changes(file_path, model_run_results)
 
                     all_model_results.extend(model_run_results)
 
