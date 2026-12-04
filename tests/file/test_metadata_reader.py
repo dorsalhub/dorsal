@@ -695,7 +695,7 @@ class TestMetadataReaderReadMethods:
         assert "Successfully processed file" in caplog.text
 
     @pytest.mark.parametrize("exception_type", [FileNotFoundError, IOError])
-    @patch("dorsal.file.dorsal_file.LocalFile._generate_record")
+    @patch("dorsal.file.metadata_reader.MetadataReader._get_or_create_record")
     def test_scan_file_raises_file_io_errors(self, mock_generate, reader_for_read_methods, exception_type, caplog, fs):
         reader = reader_for_read_methods
         file_path = "/fake/error_on_read.txt"
@@ -708,7 +708,7 @@ class TestMetadataReaderReadMethods:
             reader.scan_file(file_path=file_path, skip_cache=True, overwrite_cache=False)
         assert exc_info.value is simulated_error
 
-    @patch("dorsal.file.dorsal_file.LocalFile._generate_record")
+    @patch("dorsal.file.metadata_reader.MetadataReader._get_or_create_record")
     def test_scan_file_wraps_other_localfile_exceptions(self, mock_generate, reader_for_read_methods, caplog, fs):
         reader = reader_for_read_methods
         file_path = "/fake/localfile_generic_error.txt"

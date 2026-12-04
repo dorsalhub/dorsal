@@ -96,6 +96,15 @@
   `dorsal index search`. It used to scan without storing anything.
 - `LocalFile.upgrade_file_record()` runs the file's own pipeline and `on_bad_number`, as do files from
   `MetadataReader.scan_directory`. It used to run the default pipeline in `drop` mode.
+- With `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR` set, a record holding a value that isn't JSON data, such as a set, a
+  `datetime` or a non-string key, is refused with "the record must be JSON data …", as it is without the override. It
+  used to end the model's run with a generic error, and `add_annotation` raised a bare `ValueError`. JSON Schema
+  validators raise `TypeError` for such a record. `add_annotation(..., force=True)` adds it without a
+  `schema_version` instead of raising.
+- A reused `ModelRunner` keeps `number_changes` and `errors` only for the last file each thread ran, so they no
+  longer grow with every file.
+- `MetadataReader.scan_file` runs the reader's own pipeline, `on_bad_number` and cache rules, as its other scanning
+  methods do. It used to run the default pipeline.
 
 ### Documentation
 - `run_model`, `get_annotations` and `reassemble_record` say how to rebuild a record that was split into parts: join

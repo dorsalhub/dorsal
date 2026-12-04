@@ -86,6 +86,14 @@ def shorten_text(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
+NOT_JSON_DATA = "the record must be JSON data (dict, list, str, int, float, bool or None)"
+
+
+def not_json_data_error(err: ValueError) -> TypeError:
+    """Return the `TypeError` Dorsal raises for a record jsonschema-rs can't read as JSON data."""
+    return TypeError(f"{NOT_JSON_DATA}: {shorten_text(str(err), ERROR_MESSAGE_LIMIT)}")
+
+
 def bound_validation_error(err: Any) -> None:
     """Cap the text a jsonschema-rs `ValidationError` carries in its message, `str()` and `repr()`."""
     message = shorten_text(str(getattr(err, "message", "")), ERROR_MESSAGE_LIMIT)
@@ -212,27 +220,43 @@ class JsonSchemaValidator:
         """
         Validate the instance, raising jsonschema_rs.ValidationError on failure.
 
-        The error's message shows record values as `…` and is capped in length.
+        The error's message shows record values as `…` and is capped in length. Raises `TypeError` if the instance
+        holds a value that isn't JSON data, such as a set.
         """
         try:
             self.validator.validate(instance)
         except jsonschema_rs.ValidationError as err:
             bound_validation_error(err)
             raise
+        except ValueError as err:
+            raise not_json_data_error(err) from None
 
     def first_error(self, instance: Any) -> tuple[str, list[str | int], str] | None:
-        """Return the message, instance path and keyword of an error in `instance`, or None if it is valid."""
+        """
+        Return the message, instance path and keyword of an error in `instance`, or None if it is valid.
+
+        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set.
+        """
         try:
             self.validator.validate(instance)
         except jsonschema_rs.ValidationError as err:
             bound_validation_error(err)
             keyword = next((str(part) for part in reversed(err.schema_path) if isinstance(part, str)), "")
             return err.message, list(err.instance_path), keyword
+        except ValueError as err:
+            raise not_json_data_error(err) from None
         return None
 
     def is_valid(self, instance: Any) -> bool:
-        """Return True if valid, False otherwise."""
-        return self.validator.is_valid(instance)
+        """
+        Return True if valid, False otherwise.
+
+        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set.
+        """
+        try:
+            return self.validator.is_valid(instance)
+        except ValueError as err:
+            raise not_json_data_error(err) from None
 
     def __call__(self, instance: Any) -> None:
         return self.validate(instance)
@@ -289,6 +313,17 @@ def json_schema_validate_records(records: list[dict] | Any, validator: JsonSchem
 
         try:
             error = validator.first_error(record)
+        except TypeError as err:
+            error_details_list.append(
+                {
+                    "record_index": index,
+                    "record_preview": preview_record(record),
+                    "error_message": shorten_text(str(err), ERROR_MESSAGE_LIMIT),
+                    "path": [],
+                    "validator": "type_check",
+                }
+            )
+            continue
         except Exception as err:
             error_details_list.append(
                 {
