@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import pathlib
 import threading
 from datetime import datetime
 from typing import Any
@@ -30,7 +31,7 @@ from dorsal.file.dorsal_file import LocalFile
 from dorsal.file.metadata_reader import MetadataReader
 from dorsal.file.model_runner import ModelRunner, run_model
 from dorsal.file.schemas import _load_schema_from_package
-from dorsal.file.validators.open_schema import get_open_schema_validator
+from dorsal.file.validators.open_schema import OpenSchemaValidator, get_open_schema_validator
 
 pytestmark = pytest.mark.filterwarnings("ignore::UserWarning")
 
@@ -345,3 +346,38 @@ def test_threads_sharing_a_reader_each_get_their_own_files_changes(data_dir):
     second.join(10)
 
     assert [len(results[name].number_changes) for name in ("a.txt", "b.txt")] == [1, 1]
+
+
+def test_an_unexpected_validator_error_refuses_the_output_with_a_reason(schemas, target, odd, mocker, caplog):
+    odd([GOOD])
+    mocker.patch.object(OpenSchemaValidator, "check_numbers", side_effect=RuntimeError("boom"))
+
+    local_file, errors = _scan(target, _step())
+
+    assert local_file.hash
+    assert _generic(local_file) == []
+    [error] = errors
+    assert "boom" in error
+    assert "Error executing model" not in error
+    assert "Unexpected RuntimeError validating record at index 0." in caplog.text
+
+
+def test_reader_scan_file_scans_the_given_path_when_it_cannot_resolve_it(target, mocker, caplog):
+    resolve = pathlib.Path.resolve
+    failed: list[str] = []
+
+    def resolve_once(self, *args, **kwargs):
+        if not failed:
+            failed.append(str(self))
+            raise OSError("cannot resolve")
+        return resolve(self, *args, **kwargs)
+
+    mocker.patch.object(pathlib.Path, "resolve", resolve_once)
+    caplog.set_level("DEBUG", logger="dorsal.file.metadata_reader")
+
+    local_file = MetadataReader(model_config=[_step("Converts")]).scan_file(target, skip_cache=True)
+
+    assert failed == [target]
+    assert "Failed to resolve symlink" in caplog.text
+    assert local_file.hash
+    assert len(_generic(local_file)) == 1
