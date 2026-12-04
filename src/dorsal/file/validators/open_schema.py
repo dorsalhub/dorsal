@@ -18,7 +18,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from dorsal.common.constants import ENV_DORSAL_OPEN_VALIDATION_SCHEMAS_DIR, OPEN_VALIDATION_SCHEMAS_VER
-from dorsal.common.validators.json_schema import JsonSchemaValidator, bound_validation_error, not_json_data_error
+from dorsal.common.validators.json_schema import JsonSchemaValidator, bound_validation_error, record_value_error
 from dorsal.file.validators.numbers import (
     ON_BAD_NUMBER_DEFAULT,
     CheckedRecords,
@@ -84,7 +84,8 @@ class OpenSchemaValidator(JsonSchemaValidator):
         """
         Validate the instance, raising `oatschema.ValidationError` on failure.
 
-        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set.
+        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set, and `ValueError` if
+        jsonschema-rs can't check it for another reason, such as nesting too deep.
         """
         if self.oats_validator is not None:
             self.oats_validator.validate(instance)
@@ -105,13 +106,14 @@ class OpenSchemaValidator(JsonSchemaValidator):
                 schema_path=tuple(err.schema_path),
             ) from err
         except ValueError as err:
-            raise not_json_data_error(err) from None
+            raise record_value_error(err) from None
 
     def is_valid(self, instance: Any) -> bool:
         """
         Return True if valid, False otherwise.
 
-        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set.
+        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set, and `ValueError` if
+        jsonschema-rs can't check it for another reason, such as nesting too deep.
         """
         if self.oats_validator is None:
             return super().is_valid(instance)
@@ -121,7 +123,8 @@ class OpenSchemaValidator(JsonSchemaValidator):
         """
         Return the message, instance path and keyword of an error in `instance`, or None if it is valid.
 
-        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set.
+        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set, and `ValueError` if
+        jsonschema-rs can't check it for another reason, such as nesting too deep.
         """
         if self.oats_validator is None:
             return super().first_error(instance)
@@ -153,6 +156,8 @@ class OpenSchemaValidator(JsonSchemaValidator):
         Raises:
             oatschema.ValidationError: A record is rejected, or isn't valid.
             TypeError: A record is not JSON data.
+            ValueError: jsonschema-rs can't check a record for another reason, such as nesting too deep, when
+                `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR` overrides the schema.
         """
         if self.oats_validator is None:
             for record in records:
@@ -190,7 +195,7 @@ def verified_open_schema_version(schema_id: str | None, schema_version: str | No
     items = records if isinstance(records, list) else [records]
     try:
         valid = all(validator.is_valid(record) for record in items)
-    except TypeError:
+    except (TypeError, ValueError):
         valid = False
     if valid:
         return schema_version
@@ -286,7 +291,7 @@ def stamp_checked_records(
 
     try:
         checked = checker.check_numbers(records, on_bad_number=on_bad_number)
-    except (oatschema.ValidationError, TypeError) as err:
+    except (oatschema.ValidationError, TypeError, ValueError) as err:
         logger.warning(
             "Not recording schema version '%s' for '%s': the record does not pass its checks: %s",
             version,

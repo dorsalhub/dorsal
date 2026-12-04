@@ -51,12 +51,16 @@
   deeply. The record it makes is still stored for local search, but never used from the cache. The cache holds only a
   hash of the options. The version of a model package, and the code or attributes of a function or class in the options,
   aren't recorded: after changing either, scan with `--overwrite-cache` (`overwrite_cache=True`).
+- **`ModelRunner.errors` holds only the file this thread ran last.** Read a file's errors after its `run`, on the
+  same thread: the thread's next `run` replaces them, and a thread sees only its own. It used to keep every file's
+  errors, from every thread, until the caller removed them.
 
 ### Added
 - What was dropped, converted or rejected for a bad number is reported. In Python: `RunModelResult.dropped`,
   `.converted` and `.rejected`; `LocalFile.number_changes` (from the scan and `add_*`; a record a bad number
   rejected is listed with its `rejected` reason); `number_changes` on the response of `LocalFile.push`,
-  `dorsal.api.index_file` and `MetadataReader.index_file`; `number_changes` in the `index_directory` summary; and the
+  `dorsal.api.index_file` and `MetadataReader.index_file`; `number_changes` in the `index_directory` summary;
+  `ModelRunner.number_changes`, which holds the changes of the file this thread ran last, as `errors` does; and the
   `dropped` and `converted` attributes of the dict `parse_file` returns. On the CLI, `dorsal scan`, `dorsal push`
   (with `--create-collection` and `--dry-run` too), `dorsal index build`, `dorsal model run` and
   `dorsal adapter parse` print a warning on stderr and add the changes to `--json` output. The exit code is still 0.
@@ -100,9 +104,8 @@
   `datetime` or a non-string key, is refused with "the record must be JSON data …", as it is without the override. It
   used to end the model's run with a generic error, and `add_annotation` raised a bare `ValueError`. JSON Schema
   validators raise `TypeError` for such a record. `add_annotation(..., force=True)` adds it without a
-  `schema_version` instead of raising.
-- A reused `ModelRunner` keeps `number_changes` and `errors` only for the last file each thread ran, so they no
-  longer grow with every file.
+  `schema_version` instead of raising. A record jsonschema-rs can't check for another reason, such as one nested too
+  deeply under the override or for a custom JSON Schema step, is refused with that reason.
 - `MetadataReader.scan_file` runs the reader's own pipeline, `on_bad_number` and cache rules, as its other scanning
   methods do. It used to run the default pipeline.
 

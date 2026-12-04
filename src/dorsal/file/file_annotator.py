@@ -478,7 +478,7 @@ class FileAnnotator:
                 f"Schema validation failed: {message}",
                 validation_errors=[{"path": list(err.path), "validator": err.keyword, "error_message": message}],
             ) from None
-        except TypeError as err:
+        except (TypeError, ValueError) as err:
             raise AnnotationValidationError(f"Schema validation failed: {err}") from None
 
     def make_manual_annotation(

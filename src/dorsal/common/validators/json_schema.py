@@ -87,11 +87,18 @@ def shorten_text(text: str, limit: int) -> str:
 
 
 NOT_JSON_DATA = "the record must be JSON data (dict, list, str, int, float, bool or None)"
+NOT_JSON_DATA_CAUSES = ("Unsupported type: ", "Dict key must be str")
 
 
-def not_json_data_error(err: ValueError) -> TypeError:
-    """Return the `TypeError` Dorsal raises for a record jsonschema-rs can't read as JSON data."""
-    return TypeError(f"{NOT_JSON_DATA}: {shorten_text(str(err), ERROR_MESSAGE_LIMIT)}")
+def record_value_error(err: ValueError) -> Exception:
+    """
+    Return the error to raise for a `ValueError` jsonschema-rs raised reading a record.
+
+    That's a `TypeError` if the record isn't JSON data, and `err` itself for any other cause.
+    """
+    if str(err).startswith(NOT_JSON_DATA_CAUSES):
+        return TypeError(f"{NOT_JSON_DATA}: {shorten_text(str(err), ERROR_MESSAGE_LIMIT)}")
+    return err
 
 
 def bound_validation_error(err: Any) -> None:
@@ -221,7 +228,8 @@ class JsonSchemaValidator:
         Validate the instance, raising jsonschema_rs.ValidationError on failure.
 
         The error's message shows record values as `…` and is capped in length. Raises `TypeError` if the instance
-        holds a value that isn't JSON data, such as a set.
+        holds a value that isn't JSON data, such as a set, and `ValueError` if jsonschema-rs can't check it for another
+        reason, such as nesting too deep.
         """
         try:
             self.validator.validate(instance)
@@ -229,13 +237,14 @@ class JsonSchemaValidator:
             bound_validation_error(err)
             raise
         except ValueError as err:
-            raise not_json_data_error(err) from None
+            raise record_value_error(err) from None
 
     def first_error(self, instance: Any) -> tuple[str, list[str | int], str] | None:
         """
         Return the message, instance path and keyword of an error in `instance`, or None if it is valid.
 
-        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set.
+        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set, and `ValueError` if
+        jsonschema-rs can't check it for another reason, such as nesting too deep.
         """
         try:
             self.validator.validate(instance)
@@ -244,19 +253,20 @@ class JsonSchemaValidator:
             keyword = next((str(part) for part in reversed(err.schema_path) if isinstance(part, str)), "")
             return err.message, list(err.instance_path), keyword
         except ValueError as err:
-            raise not_json_data_error(err) from None
+            raise record_value_error(err) from None
         return None
 
     def is_valid(self, instance: Any) -> bool:
         """
         Return True if valid, False otherwise.
 
-        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set.
+        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set, and `ValueError` if
+        jsonschema-rs can't check it for another reason, such as nesting too deep.
         """
         try:
             return self.validator.is_valid(instance)
         except ValueError as err:
-            raise not_json_data_error(err) from None
+            raise record_value_error(err) from None
 
     def __call__(self, instance: Any) -> None:
         return self.validate(instance)
