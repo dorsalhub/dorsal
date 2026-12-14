@@ -949,6 +949,47 @@ def test_a_nested_run_that_raises_leaves_the_outer_runs_changes(target):
     assert runner._file_state.depth == 0
 
 
+class RescansThenRaises(AnnotationModel):
+    id = "acme/rescans-then-raises"
+    version = "1.0"
+    runner: Any = None
+    rescanned = False
+
+    def main(self):
+        if not RescansThenRaises.rescanned:
+            RescansThenRaises.rescanned = True
+            with pytest.raises(RuntimeError, match="merge failed"):
+                RescansThenRaises.runner.run(self.file_path)
+        return dict(GOOD)
+
+
+def test_a_nested_run_of_the_same_file_that_records_a_change_then_raises_leaves_the_outer_runs_own(target, monkeypatch):
+    runner = ModelRunner(pipeline_config=[_step("RescansThenRaises"), _step("Converts")])
+    merge = ModelRunner._merge_model_results
+
+    recorded_before_raising: list[int] = []
+
+    def merge_failing_when_nested(self, *args, **kwargs):
+        if self._file_state.depth > 1:
+            state = self._file_state
+            pending = sum(map(len, getattr(state, "runs", []))) + len(state.number_changes.get(target, []))
+            recorded_before_raising.append(pending)
+            raise RuntimeError("merge failed")
+        return merge(self, *args, **kwargs)
+
+    monkeypatch.setattr(ModelRunner, "_merge_model_results", merge_failing_when_nested)
+    RescansThenRaises.runner = runner
+    try:
+        runner.run(target)
+    finally:
+        RescansThenRaises.runner = None
+        RescansThenRaises.rescanned = False
+
+    assert recorded_before_raising == [1]
+    [change] = runner.number_changes[target]
+    assert [item.path for item in change.converted] == [["data", "neg"]]
+
+
 class MyDict(dict):
     pass
 
@@ -1015,20 +1056,35 @@ def test_a_custom_step_and_run_model_end_on_a_self_containing_subclass(target, o
     assert f"{UNREAD} 'MyFloat'" in result.error
 
 
-@pytest.mark.parametrize("kind", ["dict", "list"])
-def test_an_override_schema_that_leaves_a_key_unchecked_ends_on_a_self_containing_subclass(tmp_path, monkeypatch, kind):
+@pytest.fixture
+def unchecked_override(tmp_path, monkeypatch):
     directory = tmp_path / "unchecked"
     directory.mkdir()
     schema = {**UNCHECKED_A.schema, "x-version": "0.8.0", "version": "0.8.0"}
     (directory / "generic.json").write_text(json.dumps(schema))
     monkeypatch.setenv(ENV_DORSAL_OPEN_VALIDATION_SCHEMAS_DIR, str(directory))
     _clear_schema_caches()
-    try:
-        validator = get_open_schema_validator("generic", "0.8.0")
-        record = {"data": {"a": _self_containing(kind), "b": MyFloat(1.5)}}
+    yield
+    _clear_schema_caches()
 
-        outcome = _within(10, lambda: validator.validate(record))
-    finally:
-        _clear_schema_caches()
+
+@pytest.mark.parametrize("kind", ["dict", "list"])
+def test_an_override_schema_that_leaves_a_key_unchecked_ends_on_a_self_containing_subclass(unchecked_override, kind):
+    validator = get_open_schema_validator("generic", "0.8.0")
+    record = {"data": {"a": _self_containing(kind), "b": MyFloat(1.5)}}
+
+    outcome = _within(10, lambda: validator.validate(record))
 
     assert f"{UNREAD} 'MyFloat'" in str(outcome.get("error"))
+
+
+@pytest.mark.parametrize("kind", ["dict", "list"])
+def test_add_annotation_under_an_override_ends_on_a_self_containing_subclass(unchecked_override, target, kind):
+    local_file = LocalFile(target, model_runner_pipeline=[], use_cache=False)
+    record = {"data": {"a": _self_containing(kind), "b": MyFloat(1.5)}}
+
+    outcome = _within(10, lambda: local_file.add_annotation("generic", record, source="me", schema_version="0.8.0"))
+
+    assert isinstance(outcome.get("error"), AnnotationValidationError)
+    assert f"{UNREAD} 'MyFloat'" in str(outcome["error"])
+    assert _generic(local_file) == []
