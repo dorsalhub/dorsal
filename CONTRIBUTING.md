@@ -55,6 +55,10 @@ We use `uv` for dependency management and task running.
 
 We enforce strict linting and type checking in our CI pipeline. To ensure your PR passes, please run the following checks locally.
 
+CI runs the tests on Linux and Windows with Python 3.11 to 3.15, and on macOS with Python 3.11 and 3.15. When GitHub
+can't provide a macOS runner, a pull request's check passes with those macOS jobs listed as not run; `main` and
+releases still need macOS to pass.
+
 ### Static Analysis
 We use `ruff` for linting/formatting and `mypy` for static type checking.
 

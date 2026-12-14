@@ -41,6 +41,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        exclude:
+          - os: macos-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.14"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
 
@@ -146,8 +153,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
     steps:
-      - name: Require every job in this run to have succeeded
+      - name: Require every job to succeed, except macOS jobs GitHub never started on a pull request
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -155,7 +163,7 @@ jobs:
           listing=""
           for try in 1 2 3 4 5 6; do
             if listing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name != "ci-success") | [.conclusion // .status, .name] | @tsv'); then
+              --jq '.jobs[] | select(.name != "ci-success") | [.conclusion // .status, .name, (.runner_id // 0 | tostring), ((.steps // []) | length | tostring), ((.labels // []) | join(",") | if . == "" then "-" else . end), .check_run_url] | @tsv'); then
               if [[ -n "$listing" ]] && ! grep -qE '^(queued|in_progress|waiting|requested|pending)'$'\t' <<<"$listing"; then
                 break
               fi
@@ -168,10 +176,39 @@ jobs:
             echo "::error::Could not list the jobs of this run."
             exit 1
           fi
-          echo "$listing"
-          not_success=$(awk -F'\t' '$1 != "success"' <<<"$listing")
-          if [[ -n "$not_success" ]]; then
-            echo "::error::Every job must conclude success; see the list above."
+          cut -f1,2 <<<"$listing"
+          not_acquired() {
+            local runner="$2" steps="$3" labels="$4" check_run_url="$5"
+            [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$1" == "cancelled" ]] || return 1
+            [[ "$runner" == "0" && "$steps" == "0" && ",$labels," == *",macos-"* ]] || return 1
+            [[ $(gh api "${check_run_url#"$GITHUB_API_URL"/}/annotations" \
+              --jq 'any(.[]; .message | contains("was not acquired by Runner of type hosted"))') == true ]]
+          }
+          failed=()
+          forgiven=()
+          while IFS=$'\t' read -r conclusion name runner steps labels check_run_url; do
+            [[ "$conclusion" == "success" ]] && continue
+            if not_acquired "$conclusion" "$runner" "$steps" "$labels" "$check_run_url"; then
+              forgiven+=("$name")
+            else
+              failed+=("$conclusion	$name")
+            fi
+          done <<<"$listing"
+          if (( ${#forgiven[@]} )); then
+            {
+              echo "### macOS jobs GitHub never started"
+              echo
+              echo "GitHub could not acquire a macOS runner for these jobs, so they did not run. They don't fail a pull request, but macOS must run green before a release."
+              echo
+              printf -- '- %s\n' "${forgiven[@]}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            for name in "${forgiven[@]}"; do
+              echo "::warning::Not run (no macOS runner acquired): $name"
+            done
+          fi
+          if (( ${#failed[@]} )); then
+            echo "::error::Every job must conclude success, apart from macOS jobs GitHub never started on a pull request; failed:"
+            printf '%s\n' "${failed[@]}"
             exit 1
           fi
-          echo "All jobs succeeded."
+          echo "All jobs succeeded${forgiven:+, except macOS jobs GitHub never started}."
