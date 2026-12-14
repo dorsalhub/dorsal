@@ -188,6 +188,7 @@ class _FileState(threading.local):
     def __init__(self) -> None:
         self.number_changes: dict[str, list[NumberChanges]] = {}
         self.errors: dict[str, "RunModelResult"] = {}
+        self.runs: list[list[NumberChanges]] = []
         self.depth = 0
 
     def __reduce__(self) -> tuple[type["_FileState"], tuple[()]]:
@@ -1348,15 +1349,22 @@ class ModelRunner:
         Run the base model and the pipeline on `file_path`, and return its record.
 
         `number_changes` and `errors` then hold this file's entries, until this thread runs another file. A scan
-        started inside this run, by a model on the same thread, adds its file's entries to them; if it scans the same
-        file, its number changes replace this run's.
+        started inside this run, by a model on the same thread, adds its file's entries to them. `number_changes`
+        holds only the changes this run made for `file_path`, even if such a scan ran the same file.
         """
+        state = self._file_state
         self._start_file(file_path)
-        self._file_state.depth += 1
+        state.depth += 1
+        state.runs.append([])
         try:
             return self._run_file(file_path, follow_symlinks=follow_symlinks, calculate_hashes=calculate_hashes)
         finally:
-            self._file_state.depth -= 1
+            changes = state.runs.pop()
+            state.depth -= 1
+            if changes:
+                state.number_changes[file_path] = changes
+            else:
+                state.number_changes.pop(file_path, None)
 
     def _run_file(
         self, file_path: str, follow_symlinks: bool = True, calculate_hashes: bool = True
@@ -1636,7 +1644,7 @@ class ModelRunner:
     def _record_number_changes(self, file_path: str, results: "list[RunModelResult]") -> None:
         for res in results:
             if res.dropped or res.converted or res.rejected:
-                self.number_changes.setdefault(file_path, []).append(
+                self._file_state.runs[-1].append(
                     NumberChanges(
                         schema_id=res.schema_id,
                         schema_version=res.schema_version,

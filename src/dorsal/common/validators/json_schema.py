@@ -123,7 +123,7 @@ def _find_by_type_name(record: Any, type_name: str, is_key: bool) -> Any:
     stack: list[Any] = [record]
     while stack:
         value = stack.pop()
-        if type(value) in (dict, list, tuple):
+        if isinstance(value, (dict, list, tuple)):
             if id(value) in seen:
                 continue
             seen.add(id(value))

@@ -58,13 +58,14 @@
 
 ### Added
 - What was dropped, converted or rejected for a bad number is reported. In Python: `RunModelResult.dropped`,
-  `.converted` and `.rejected`; `LocalFile.number_changes` (from the scan and `add_*`; a record a bad number
-  rejected is listed with its `rejected` reason); `number_changes` on the response of `LocalFile.push`,
-  `dorsal.api.index_file` and `MetadataReader.index_file`; `number_changes` in the `index_directory` summary;
-  `ModelRunner.number_changes`, which holds the changes of the file this thread ran last, as `errors` does; and the
-  `dropped` and `converted` attributes of the dict `parse_file` returns. On the CLI, `dorsal scan`, `dorsal push`
-  (with `--create-collection` and `--dry-run` too), `dorsal index build`, `dorsal model run` and
-  `dorsal adapter parse` print a warning on stderr and add the changes to `--json` output. The exit code is still 0.
+  `.converted` and `.rejected`; `LocalFile.number_changes` (from the scan and `add_*`; a record a bad number rejected is
+  listed with its `rejected` reason); `number_changes` on the response of `LocalFile.push`, `dorsal.api.index_file` and
+  `MetadataReader.index_file`; `number_changes` in the `index_directory` summary; `ModelRunner.number_changes`, which
+  holds the changes of the file this thread ran last, as `errors` does (a model that rescans the file being scanned gets
+  its own scan's changes, and the outer scan keeps its own); and the `dropped` and `converted` attributes of the dict
+  `parse_file` returns. On the CLI, `dorsal scan`, `dorsal push` (with `--create-collection` and `--dry-run` too),
+  `dorsal index build`, `dorsal model run` and `dorsal adapter parse` print a warning on stderr and add the changes to
+  `--json` output. The exit code is still 0.
 - The local cache keeps each record's changes and reports them again when the record is read from it.
 - `on_bad_number="raise"` rejects a record with any bad number instead of dropping it, on `run_model`,
   `run_or_install_model`, `dorsal.testing.run_model`, `ModelRunner`, `MetadataReader`, `LocalFile` (its pipeline

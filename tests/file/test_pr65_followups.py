@@ -849,30 +849,186 @@ class RescansItself(AnnotationModel):
     version = "1.0"
     reader: Any = None
     inner: Any = None
+    inner_through = "scan_file"
 
     def main(self):
         if RescansItself.inner is None:
-            RescansItself.inner = []
-            reader = RescansItself.reader
-            reader._get_or_create_record(self.file_path, skip_cache=True)
-            RescansItself.inner.extend(reader._model_runner.number_changes.pop(self.file_path, []))
+            RescansItself.inner = _scan_and_take(RescansItself.reader, self.file_path, RescansItself.inner_through)
         return dict(GOOD)
 
 
-@pytest.mark.parametrize("through", ["reader", "scan_file"])
-def test_a_model_that_rescans_its_own_file_gets_only_its_own_scans_changes(target, through):
+def _scan_and_take(reader: MetadataReader, path: str, through: str) -> list[Any]:
+    if through == "reader":
+        reader._get_or_create_record(path, skip_cache=True)
+        return reader._model_runner.number_changes.pop(path, [])
+    if through == "cache":
+        return reader.scan_file(path, skip_cache=False, overwrite_cache=True).number_changes
+    if through == "cache-hit":
+        return reader.scan_file(path, skip_cache=False).number_changes
+    return reader.scan_file(path, skip_cache=True).number_changes
+
+
+@pytest.mark.parametrize("inner_through", ["reader", "scan_file", "cache-hit"])
+@pytest.mark.parametrize("through", ["reader", "scan_file", "cache"])
+def test_a_model_that_rescans_its_own_file_and_the_outer_scan_each_get_their_own_changes(
+    target, through, inner_through
+):
     reader = MetadataReader(model_config=[_step("Converts"), _step("RescansItself")])
+    if inner_through == "cache-hit":
+        reader.scan_file(target, skip_cache=False, overwrite_cache=True)
+        RescansItself.inner = None
     RescansItself.reader = reader
+    RescansItself.inner_through = inner_through
     try:
-        if through == "scan_file":
-            outer = reader.scan_file(target, skip_cache=True).number_changes
-        else:
-            reader._get_or_create_record(target, skip_cache=True)
-            outer = reader._model_runner.number_changes.pop(target, [])
+        outer = _scan_and_take(reader, target, through)
     finally:
         RescansItself.reader = None
+        RescansItself.inner_through = "scan_file"
     inner, RescansItself.inner = RescansItself.inner, None
 
-    assert [len(outer), len(inner)] == [0, 1]
-    assert [item.path for item in inner[0].converted] == [["data", "neg"]]
+    assert [len(outer), len(inner)] == [1, 1]
+    for changes in (outer, inner):
+        assert [item.path for item in changes[0].converted] == [["data", "neg"]]
     assert reader._model_runner.number_changes == {}
+    if through == "cache":
+        cached = reader.scan_file(target, skip_cache=False)
+        assert cached._source == "cache"
+        [change] = cached.number_changes
+        assert [item.path for item in change.converted] == [["data", "neg"]]
+
+
+class RunsItselfAgain(AnnotationModel):
+    id = "acme/runs-itself-again"
+    version = "1.0"
+    runner: Any = None
+    inner: Any = None
+
+    def main(self):
+        if RunsItselfAgain.inner is None:
+            RunsItselfAgain.inner = []
+            RunsItselfAgain.runner.run(self.file_path)
+            RunsItselfAgain.inner = RunsItselfAgain.runner.number_changes.pop(self.file_path, [])
+        return dict(GOOD)
+
+
+def test_a_runner_run_inside_a_run_of_the_same_file_keeps_each_runs_changes(target):
+    runner = ModelRunner(pipeline_config=[_step("Converts"), _step("RunsItselfAgain")])
+    RunsItselfAgain.runner = runner
+    try:
+        runner.run(target)
+    finally:
+        RunsItselfAgain.runner = None
+    inner, RunsItselfAgain.inner = RunsItselfAgain.inner, None
+
+    assert len(inner) == 1
+    assert len(runner.number_changes[target]) == 1
+
+
+class RescansAMissingFile(AnnotationModel):
+    id = "acme/rescans-a-missing-file"
+    version = "1.0"
+    runner: Any = None
+
+    def main(self):
+        with pytest.raises(FileNotFoundError):
+            RescansAMissingFile.runner.run(self.file_path + ".missing")
+        return dict(GOOD)
+
+
+def test_a_nested_run_that_raises_leaves_the_outer_runs_changes(target):
+    runner = ModelRunner(pipeline_config=[_step("Converts"), _step("RescansAMissingFile")])
+    RescansAMissingFile.runner = runner
+    try:
+        runner.run(target)
+    finally:
+        RescansAMissingFile.runner = None
+
+    [change] = runner.number_changes[target]
+    assert [item.path for item in change.converted] == [["data", "neg"]]
+    assert runner._file_state.runs == []
+    assert runner._file_state.depth == 0
+
+
+class MyDict(dict):
+    pass
+
+
+class MyList(list):
+    pass
+
+
+UNCHECKED_A = JsonSchemaValidator(
+    {"type": "object", "properties": {"data": {"type": "object", "properties": {"b": {"type": "number"}}}}}
+)
+UNCHECKED = {"module": __name__, "name": "UNCHECKED_A"}
+
+
+def _self_containing(kind: str) -> Any:
+    if kind == "dict":
+        container: Any = MyDict()
+        container["self"] = container
+    else:
+        container = MyList()
+        container.append(container)
+    return container
+
+
+def _within(seconds: float, call) -> Any:
+    outcome: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            outcome["result"] = call()
+        except Exception as err:
+            outcome["error"] = err
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), "the call did not end"
+    return outcome
+
+
+@pytest.mark.parametrize("kind", ["dict", "list"])
+@pytest.mark.parametrize("value", ["MyFloat", "set"])
+def test_a_validator_ends_on_a_self_containing_subclass(kind, value):
+    record = {"data": {"a": _self_containing(kind), "b": MyFloat(1.5) if value == "MyFloat" else {1}}}
+
+    outcome = _within(10, lambda: UNCHECKED_A.validate(record))
+
+    assert isinstance(outcome.get("error"), TypeError)
+    expected = f"{UNREAD} 'MyFloat'" if value == "MyFloat" else NOT_JSON_DATA
+    assert expected in str(outcome["error"])
+
+
+@pytest.mark.parametrize("kind", ["dict", "list"])
+def test_a_custom_step_and_run_model_end_on_a_self_containing_subclass(target, odd, kind):
+    odd({"data": {"a": _self_containing(kind), "b": MyFloat(1.5)}})
+
+    scanned = _within(10, lambda: _scan(target, _step(validation_model=UNCHECKED))[1])
+    [result] = _within(10, lambda: run_model(Odd, target, validation_model=UNCHECKED_A, schema_id="acme/thing"))[
+        "result"
+    ]
+
+    [error] = scanned["result"]
+    assert f"{UNREAD} 'MyFloat'" in error
+    assert f"{UNREAD} 'MyFloat'" in result.error
+
+
+@pytest.mark.parametrize("kind", ["dict", "list"])
+def test_an_override_schema_that_leaves_a_key_unchecked_ends_on_a_self_containing_subclass(tmp_path, monkeypatch, kind):
+    directory = tmp_path / "unchecked"
+    directory.mkdir()
+    schema = {**UNCHECKED_A.schema, "x-version": "0.8.0", "version": "0.8.0"}
+    (directory / "generic.json").write_text(json.dumps(schema))
+    monkeypatch.setenv(ENV_DORSAL_OPEN_VALIDATION_SCHEMAS_DIR, str(directory))
+    _clear_schema_caches()
+    try:
+        validator = get_open_schema_validator("generic", "0.8.0")
+        record = {"data": {"a": _self_containing(kind), "b": MyFloat(1.5)}}
+
+        outcome = _within(10, lambda: validator.validate(record))
+    finally:
+        _clear_schema_caches()
+
+    assert f"{UNREAD} 'MyFloat'" in str(outcome.get("error"))
