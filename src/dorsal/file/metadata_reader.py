@@ -266,7 +266,7 @@ class MetadataReader:
                         record = RecordClass.model_validate_json(cached_record.record_json)
                         record.source = "cache"
                         logger.debug("Cache hit for file: %s", abspath)
-                        self._model_runner._start_file()
+                        self._model_runner._start_file(file_path)
                         if cached_changes:
                             self._model_runner.number_changes[file_path] = cached_changes
                         return record

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import logging
+import re
 from typing import Any, cast, List, TypeAlias, Type, TYPE_CHECKING
 
 import jsonschema_rs
@@ -88,17 +89,88 @@ def shorten_text(text: str, limit: int) -> str:
 
 NOT_JSON_DATA = "the record must be JSON data (dict, list, str, int, float, bool or None)"
 NOT_JSON_DATA_CAUSES = ("Unsupported type: ", "Dict key must be str")
+_UNREAD_VALUE_TYPE = re.compile(r"Unsupported type: '([^']+)'")
+_UNREAD_KEY_TYPE = re.compile(r"Dict key must be str[^']*Got '([^']+)'")
 
 
-def record_value_error(err: ValueError) -> Exception:
+def _has_json_form(value: Any, is_key: bool) -> bool:
+    plain_types: tuple[type, ...] = (str,) if is_key else (str, int, float)
+    if isinstance(value, plain_types):
+        return True
+    if (
+        getattr(value, "ndim", None) == 0
+        and type(value).__module__.split(".")[0] == "numpy"
+        and type(value).__name__ != "ndarray"
+    ):
+        try:
+            return isinstance(value.item(), plain_types)
+        except Exception:
+            return False
+    return False
+
+
+_PLAIN_SCALAR_TYPES = (str, int, float, bool, type(None))
+
+
+def _type_label(value: Any) -> str:
+    module = type(value).__module__.split(".")[0]
+    name = type(value).__name__
+    return shorten_text(f"numpy.{name}" if module == "numpy" else name, 100)
+
+
+def _find_by_type_name(record: Any, type_name: str, is_key: bool) -> Any:
+    seen: set[int] = set()
+    stack: list[Any] = [record]
+    while stack:
+        value = stack.pop()
+        if type(value) in (dict, list, tuple):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+        if isinstance(value, dict):
+            if is_key:
+                for key in value:
+                    if type(key) is not str and type(key).__name__ == type_name:
+                        return key
+            stack.extend(reversed(list(value.values())))
+        elif isinstance(value, (list, tuple)):
+            stack.extend(reversed(value))
+        elif not is_key and type(value) not in _PLAIN_SCALAR_TYPES and type(value).__name__ == type_name:
+            return value
+    return None
+
+
+def unread_value_error(record: Any, cause: str) -> TypeError | None:
     """
-    Return the error to raise for a `ValueError` jsonschema-rs raised reading a record.
+    Return a `TypeError` naming the value in `record` a validator couldn't read, if that value has a JSON form.
 
-    That's a `TypeError` if the record isn't JSON data, and `err` itself for any other cause.
+    `cause` is the validator's message, which names the value's type. Such values are numpy scalars and subclasses of
+    `str`, `int` and `float`; the error says to convert the value to a plain one. Returns None for any other value.
     """
-    if str(err).startswith(NOT_JSON_DATA_CAUSES):
-        return TypeError(f"{NOT_JSON_DATA}: {shorten_text(str(err), ERROR_MESSAGE_LIMIT)}")
-    return err
+    key_match = _UNREAD_KEY_TYPE.search(cause)
+    match = key_match or _UNREAD_VALUE_TYPE.search(cause)
+    if match is None:
+        return None
+    is_key = key_match is not None
+    value = _find_by_type_name(record, match.group(1), is_key)
+    if value is None or not _has_json_form(value, is_key):
+        return None
+    what, plain = ("a property name", "a plain str") if is_key else ("a value", "a plain str, int, float or bool")
+    return TypeError(f"the validator can't read {what} of type '{_type_label(value)}': convert it to {plain}")
+
+
+def record_value_error(record: Any, err: ValueError) -> Exception:
+    """
+    Return the error to raise for a `ValueError` jsonschema-rs raised reading `record`.
+
+    That's a `TypeError` if it can't read a value in the record: one from `unread_value_error` if the value has a
+    JSON form, and one saying the record isn't JSON data otherwise. Any other cause returns `err` itself.
+    """
+    if not str(err).startswith(NOT_JSON_DATA_CAUSES):
+        return err
+    return unread_value_error(record, str(err)) or TypeError(
+        f"{NOT_JSON_DATA}: {shorten_text(str(err), ERROR_MESSAGE_LIMIT)}"
+    )
 
 
 def bound_validation_error(err: Any) -> None:
@@ -228,8 +300,9 @@ class JsonSchemaValidator:
         Validate the instance, raising jsonschema_rs.ValidationError on failure.
 
         The error's message shows record values as `…` and is capped in length. Raises `TypeError` if the instance
-        holds a value that isn't JSON data, such as a set, and `ValueError` if jsonschema-rs can't check it for another
-        reason, such as nesting too deep.
+        holds a value the validator can't read: one that isn't JSON data, such as a set, or a numpy scalar or a
+        subclass of `str`, `int` or `float`. Raises `ValueError` if jsonschema-rs can't check it for another reason,
+        such as nesting too deep.
         """
         try:
             self.validator.validate(instance)
@@ -237,14 +310,13 @@ class JsonSchemaValidator:
             bound_validation_error(err)
             raise
         except ValueError as err:
-            raise record_value_error(err) from None
+            raise record_value_error(instance, err) from None
 
     def first_error(self, instance: Any) -> tuple[str, list[str | int], str] | None:
         """
         Return the message, instance path and keyword of an error in `instance`, or None if it is valid.
 
-        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set, and `ValueError` if
-        jsonschema-rs can't check it for another reason, such as nesting too deep.
+        Raises `TypeError` and `ValueError` as `validate` does.
         """
         try:
             self.validator.validate(instance)
@@ -253,20 +325,20 @@ class JsonSchemaValidator:
             keyword = next((str(part) for part in reversed(err.schema_path) if isinstance(part, str)), "")
             return err.message, list(err.instance_path), keyword
         except ValueError as err:
-            raise record_value_error(err) from None
+            raise record_value_error(instance, err) from None
         return None
 
     def is_valid(self, instance: Any) -> bool:
         """
         Return True if valid, False otherwise.
 
-        Raises `TypeError` if the instance holds a value that isn't JSON data, such as a set, and `ValueError` if
-        jsonschema-rs can't check it for another reason, such as nesting too deep.
+        A record the validator can't read or check, such as one that isn't JSON data or is nested too deep, either
+        returns False or raises the `TypeError` or `ValueError` that `validate` raises.
         """
         try:
             return self.validator.is_valid(instance)
         except ValueError as err:
-            raise record_value_error(err) from None
+            raise record_value_error(instance, err) from None
 
     def __call__(self, instance: Any) -> None:
         return self.validate(instance)

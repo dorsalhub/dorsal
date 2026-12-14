@@ -107,19 +107,25 @@ def check_open_schema_numbers(
 
     Raises:
         oatschema.ValidationError: A record is rejected, or isn't valid after its numbers are checked.
-        TypeError: A record is not JSON data.
+        TypeError: A record holds a value the validator can't read: one that isn't JSON data, or a numpy scalar or
+            a subclass of `str`, `int` or `float` that `oatschema` doesn't convert.
         ValueError: `on_bad_number` is not `"drop"` or `"raise"`.
     """
     import oatschema
+
+    from dorsal.common.validators.json_schema import unread_value_error
 
     on_bad_number = check_on_bad_number(on_bad_number)
     checked: list[dict[str, Any]] = []
     dropped: list[DroppedValue] = []
     converted: list[ConvertedValue] = []
     for index, record in enumerate(records):
-        result = oatschema.check_numbers(
-            record, cast("oatschema.SchemaName", schema_name), version, on_bad_number=on_bad_number
-        )
+        try:
+            result = oatschema.check_numbers(
+                record, cast("oatschema.SchemaName", schema_name), version, on_bad_number=on_bad_number
+            )
+        except TypeError as err:
+            raise unread_value_error(record, str(err)) or err from None
         checked.append(result.record)
         dropped.extend(
             DroppedValue(record=index, path=list(item.path), value=display_value(item.value), reason=item.reason)

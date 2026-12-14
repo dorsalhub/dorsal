@@ -1334,10 +1334,12 @@ class ModelRunner:
         """
         return self._file_state.errors
 
-    def _start_file(self) -> None:
+    def _start_file(self, file_path: str) -> None:
         if self._file_state.depth == 0:
             self._file_state.number_changes.clear()
             self._file_state.errors.clear()
+        else:
+            self._file_state.number_changes.pop(file_path, None)
 
     def run(
         self, file_path: str, follow_symlinks: bool = True, calculate_hashes: bool = True
@@ -1346,9 +1348,10 @@ class ModelRunner:
         Run the base model and the pipeline on `file_path`, and return its record.
 
         `number_changes` and `errors` then hold this file's entries, until this thread runs another file. A scan
-        started inside this run, by a model on the same thread, adds its file's entries to them.
+        started inside this run, by a model on the same thread, adds its file's entries to them; if it scans the same
+        file, its number changes replace this run's.
         """
-        self._start_file()
+        self._start_file(file_path)
         self._file_state.depth += 1
         try:
             return self._run_file(file_path, follow_symlinks=follow_symlinks, calculate_hashes=calculate_hashes)
