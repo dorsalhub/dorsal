@@ -124,7 +124,7 @@ def _rebuilt_group(group: AnnotationGroup, schema_name: str, record: dict[str, A
 def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple[Any, list[dict[str, str | None]]]:
     import oatschema
 
-    from dorsal.common.validators.json_schema import shorten_text
+    from dorsal.common.validators.json_schema import shorten_text, unread_value_error
     from dorsal.file.validators.file_record import (
         Annotation,
         AnnotationGroup,
@@ -155,7 +155,7 @@ def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple
 
     reason: str | None = None
     to_send: Any = item
-    content: dict[str, Any] | None
+    content: dict[str, Any] | None = None
     try:
         if isinstance(item, AnnotationGroup):
             from dorsal.file.sharding import _reassemble_record
@@ -171,7 +171,9 @@ def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple
                 to_send = item.model_copy(update={"record": GenericFileAnnotation(**checked.record)})
     except oatschema.ValidationError as err:
         reason = str(err.message)
-    except (LookupError, TypeError, ValueError) as err:
+    except TypeError as err:
+        reason = str(unread_value_error(content, str(err)) or err)
+    except (LookupError, ValueError) as err:
         reason = str(err)
 
     if reason is None:

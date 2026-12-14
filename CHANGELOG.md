@@ -51,15 +51,21 @@
   deeply. The record it makes is still stored for local search, but never used from the cache. The cache holds only a
   hash of the options. The version of a model package, and the code or attributes of a function or class in the options,
   aren't recorded: after changing either, scan with `--overwrite-cache` (`overwrite_cache=True`).
+- **`ModelRunner.errors` holds only the file this thread ran last.** Read a file's errors after its `run`, on the
+  same thread: the thread's next `run` replaces them, and a thread sees only its own. It used to keep every file's
+  errors, from every thread, until the caller removed them. `errors` and `number_changes` can't be assigned
+  (`runner.errors = {}` raises `AttributeError`, in a subclass's `__init__` too): clear them with `.clear()`.
 
 ### Added
 - What was dropped, converted or rejected for a bad number is reported. In Python: `RunModelResult.dropped`,
-  `.converted` and `.rejected`; `LocalFile.number_changes` (from the scan and `add_*`; a record a bad number
-  rejected is listed with its `rejected` reason); `number_changes` on the response of `LocalFile.push`,
-  `dorsal.api.index_file` and `MetadataReader.index_file`; `number_changes` in the `index_directory` summary; and the
-  `dropped` and `converted` attributes of the dict `parse_file` returns. On the CLI, `dorsal scan`, `dorsal push`
-  (with `--create-collection` and `--dry-run` too), `dorsal index build`, `dorsal model run` and
-  `dorsal adapter parse` print a warning on stderr and add the changes to `--json` output. The exit code is still 0.
+  `.converted` and `.rejected`; `LocalFile.number_changes` (from the scan and `add_*`; a record a bad number rejected is
+  listed with its `rejected` reason); `number_changes` on the response of `LocalFile.push`, `dorsal.api.index_file` and
+  `MetadataReader.index_file`; `number_changes` in the `index_directory` summary; `ModelRunner.number_changes`, which
+  holds the changes of the file this thread ran last, as `errors` does (a model that rescans the file being scanned gets
+  its own scan's changes, and the outer scan keeps its own); and the `dropped` and `converted` attributes of the dict
+  `parse_file` returns. On the CLI, `dorsal scan`, `dorsal push` (with `--create-collection` and `--dry-run` too),
+  `dorsal index build`, `dorsal model run` and `dorsal adapter parse` print a warning on stderr and add the changes to
+  `--json` output. The exit code is still 0.
 - The local cache keeps each record's changes and reports them again when the record is read from it.
 - `on_bad_number="raise"` rejects a record with any bad number instead of dropping it, on `run_model`,
   `run_or_install_model`, `dorsal.testing.run_model`, `ModelRunner`, `MetadataReader`, `LocalFile` (its pipeline
@@ -96,6 +102,20 @@
   `dorsal index search`. It used to scan without storing anything.
 - `LocalFile.upgrade_file_record()` runs the file's own pipeline and `on_bad_number`, as do files from
   `MetadataReader.scan_directory`. It used to run the default pipeline in `drop` mode.
+- A record holding a value the validator can't read is refused with the reason by `run_model`, the pipeline (built-in
+  and custom JSON Schema steps) and `add_annotation`, with or without `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`. A value that
+  isn't JSON data, such as a set, a `datetime` or a non-string key, gives "the record must be JSON data …". A numpy
+  scalar or a subclass of `str`, `int` or `float` gives "the validator can't read a value of type '…': convert it to a
+  plain str, int, float or bool"; the model that made it should convert it (`float(x)`, `x.item()`, `str(s)`). The
+  built-in OATS step and `add_annotation` convert numpy scalars themselves, but not under the override or with
+  `force=True`. Under the override such a record used to end the model's run with a generic error, and `add_annotation`
+  raised a bare `ValueError`; a custom JSON Schema step said "An unexpected error occurred". JSON Schema validators'
+  `validate` and `first_error` raise `TypeError` for such a record, and `is_valid` returns False or raises it.
+  `add_annotation(..., force=True)` adds a record that isn't JSON data, or that holds a subclass of `str`, `int` or
+  `float`, without a `schema_version` instead of raising. A record jsonschema-rs can't check for another reason, such as
+  one nested too deeply under the override or for a custom JSON Schema step, is refused with that reason.
+- `MetadataReader.scan_file` runs the reader's own pipeline, `on_bad_number` and cache rules, as its other scanning
+  methods do. It used to run the default pipeline.
 
 ### Documentation
 - `run_model`, `get_annotations` and `reassemble_record` say how to rebuild a record that was split into parts: join

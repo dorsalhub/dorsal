@@ -1015,28 +1015,10 @@ def scan_file(
     """
     from dorsal.file.metadata_reader import MetadataReader
 
-    effective_reader: MetadataReader
-
     on_bad_number = check_on_bad_number(on_bad_number)
-    if api_key is not None or offline or on_bad_number != ON_BAD_NUMBER_DEFAULT:
-        if api_key:
-            logger.debug(
-                "API key override for scan_file (file: '%s'). Attaching MetadataReader configured with this API Key",
-                file_path,
-            )
-        if offline:
-            logger.debug(
-                "Offline mode. Attached MetadataReader blocked from making network calls",
-            )
-        effective_reader = MetadataReader(api_key=api_key, on_bad_number=on_bad_number)
-    else:
-        logger.debug(
-            "No API key override for scan_file (file: '%s'). Using shared METADATA_READER.",
-            file_path,
-        )
-        effective_reader = get_metadata_reader()
+    effective_reader = MetadataReader(api_key=api_key, on_bad_number=on_bad_number)
 
-    logger.debug("High-level scan_file calling effective MetadataReader for file_path='%s'.", file_path)
+    logger.debug("High-level scan_file calling a new MetadataReader for file_path='%s'.", file_path)
 
     try:
         local_file = effective_reader.scan_file(

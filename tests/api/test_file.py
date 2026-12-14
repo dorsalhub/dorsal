@@ -361,15 +361,17 @@ def test_search_global_files_success(mock_get_reader, mock_pagination_json):
     assert result == mock_response
 
 
-def test_scan_file_success(mock_metadata_reader):
+def test_scan_file_success():
     """Test that scan_file correctly calls the underlying reader method."""
     file_path = "/tmp/test.txt"
     mock_local_file = MockLocalFile(path=file_path, hash_value="a" * 64)
-    mock_metadata_reader.scan_file.return_value = mock_local_file
 
-    result = file_api.scan_file(file_path, use_cache=False)
+    with patch("dorsal.file.metadata_reader.MetadataReader") as reader_class:
+        reader_class.return_value.scan_file.return_value = mock_local_file
+        result = file_api.scan_file(file_path, use_cache=False)
 
-    mock_metadata_reader.scan_file.assert_called_once_with(
+    reader_class.assert_called_once_with(api_key=None, on_bad_number="drop")
+    reader_class.return_value.scan_file.assert_called_once_with(
         file_path=file_path, skip_cache=True, follow_symlinks=True, calculate_hashes=True
     )
     assert result == mock_local_file
