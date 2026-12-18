@@ -30,7 +30,7 @@ from typer.testing import CliRunner
 
 from dorsal.client import DorsalClient
 from dorsal.common import constants
-from dorsal.common.exceptions import RejectedAnnotationError
+from dorsal.common.exceptions import NotJSONDataError, RejectedAnnotationError
 from dorsal.common.model import AnnotationModel
 from dorsal.common.validators.json_schema import JsonSchemaValidator
 from dorsal.file.collection.local import LocalFileCollection
@@ -697,7 +697,7 @@ def _pushes_as_main_did(kind: str, push, sent, hub) -> None:
         assert values and all(value == NUMPY_SENT[kind] for value in values)
         assert all(type(value) is type(NUMPY_SENT[kind]) for value in values)
         return
-    with pytest.raises(RejectedAnnotationError) as err:
+    with pytest.raises(NotJSONDataError if kind in NOT_JSON else RejectedAnnotationError) as err:
         push()
     assert all(REFUSED[kind] in problem["reason"] for problem in err.value.problems)
     assert hub.request_history == []
@@ -740,7 +740,7 @@ def test_a_heavy_push_converts_numpy_values_and_refuses_values_json_has_no_exact
 
 @pytest.mark.parametrize("heavy", [False, True], ids=["batch", "heavy"])
 @pytest.mark.parametrize("kind", VALUE_KINDS)
-def test_a_sharded_push_refuses_numpy_values_and_values_json_has_no_exact_form_for(
+def test_a_sharded_push_converts_numpy_values_and_refuses_values_json_has_no_exact_form_for(
     target, client, hub, mocker, kind, heavy
 ):
     local_file = LocalFile(target, client=client, model_runner_pipeline=[], use_cache=False)
@@ -762,13 +762,7 @@ def test_a_sharded_push_refuses_numpy_values_and_values_json_has_no_exact_form_f
         ]
         return [_sent_group(body)["blocks"][-1]["attributes"]["x"] for body in bodies]
 
-    if kind in REFUSED:
-        _pushes_as_main_did(kind, local_file.push, sent, hub)
-        return
-    with pytest.raises(RejectedAnnotationError) as err:
-        local_file.push()
-    assert f"Unable to serialize unknown type: <class 'numpy.{kind}'>" in err.value.problems[0]["reason"]
-    assert hub.request_history == []
+    _pushes_as_main_did(kind, local_file.push, sent, hub)
 
 
 @pytest.mark.parametrize("kind", VALUE_KINDS)

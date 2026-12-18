@@ -112,7 +112,7 @@ CASES = {
     "no validator, pinned, malformed date-time": (_step("llm-output", schema_version="0.9.0"), BAD_DATE),
     "pydantic, pinned, malformed date-time": (_step("llm-output", "LlmPydantic", schema_version="0.9.0"), BAD_DATE),
     "custom JSON Schema that differs from OATS": (_step("llm-output", "LOOSE_LLM"), BAD_DATE),
-    "no validator, pinned, not JSON data": (_step("generic", schema_version="0.9.0"), {"data": {"x": {1}}}),
+    "no validator, pinned, invalid at the pin": (_step("generic", schema_version="0.9.0"), {"data": "not an object"}),
     "built-in, two bad numbers": (_step("embedding", "builtin"), TWO_BAD_NUMBERS),
     "built-in, a droppable bad number": (_step("generic", "builtin"), DROPPABLE),
 }

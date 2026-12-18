@@ -26,7 +26,7 @@ import pytest
 
 import dorsal.file.validators.open_schema as open_schema_module
 from dorsal.common.constants import ENV_DORSAL_OPEN_VALIDATION_SCHEMAS_DIR
-from dorsal.common.exceptions import AnnotationValidationError
+from dorsal.common.exceptions import AnnotationValidationError, NotJSONDataError
 from dorsal.common.model import AnnotationModel
 from dorsal.api.file import scan_file
 from dorsal.common.validators.json_schema import JsonSchemaValidator
@@ -41,7 +41,7 @@ pytestmark = pytest.mark.filterwarnings("ignore::UserWarning")
 
 GOOD = {"data": {"ok": 1}}
 NOT_JSON = {"set": {1, 2}, "datetime": datetime(2020, 1, 1), "bytes": b"x", "int-key": {1: "a"}}
-NOT_JSON_DATA = "the record must be JSON data"
+NOT_JSON_DATA = "no exact JSON form"
 BUILT_IN = {"module": "dorsal.file.validators.open_schema", "name": "generic_validator"}
 CUSTOM_VALIDATOR = JsonSchemaValidator(oatschema.get_schema("generic", "0.8.0"))
 CUSTOM = {"module": __name__, "name": "CUSTOM_VALIDATOR"}
@@ -222,13 +222,14 @@ def test_a_custom_json_schema_step_refuses_a_record_that_is_not_json_data_with_a
 
 
 @pytest.mark.parametrize("kind", NOT_JSON)
-def test_a_step_without_a_validator_keeps_a_record_that_is_not_json_data_unstamped(schemas, target, odd, kind):
+def test_a_step_without_a_validator_refuses_a_record_that_is_not_json_data(schemas, target, odd, kind):
     odd([GOOD, {"data": {"x": NOT_JSON[kind]}}])
 
     local_file, errors = _scan(target, _step(validation_model=None))
 
-    assert errors == []
-    assert [annotation.schema_version for annotation in _generic(local_file)] == [None, None]
+    assert _generic(local_file) == []
+    [error] = errors
+    assert NOT_JSON_DATA in error
 
 
 @pytest.mark.parametrize("kind", NOT_JSON)
@@ -251,14 +252,15 @@ def test_add_annotation_refuses_a_record_that_is_not_json_data_with_a_clear_reas
 
 
 @pytest.mark.parametrize("kind", NOT_JSON)
-def test_a_forced_record_that_is_not_json_data_is_added_unstamped(schemas, target, kind):
+def test_a_forced_record_that_is_not_json_data_is_refused(schemas, target, kind):
     local_file = LocalFile(target, model_runner_pipeline=[], use_cache=False)
 
-    local_file.add_annotation(
-        "generic", {"data": {"x": NOT_JSON[kind]}}, source="me", schema_version="0.8.0", force=True
-    )
+    with pytest.raises(AnnotationValidationError, match=NOT_JSON_DATA):
+        local_file.add_annotation(
+            "generic", {"data": {"x": NOT_JSON[kind]}}, source="me", schema_version="0.8.0", force=True
+        )
 
-    assert [annotation.schema_version for annotation in _generic(local_file)] == [None]
+    assert _generic(local_file) == []
 
 
 def _refuses(call) -> None:
@@ -466,7 +468,8 @@ def test_a_step_without_a_validator_says_why_it_does_not_stamp_a_deep_record(sch
     local_file, errors = _scan(target, _step(validation_model=None))
 
     assert local_file.hash
-    assert errors == []
+    [error] = errors
+    assert "depth exceeded" in error
     [warning] = [
         record.getMessage() for record in caplog.records if "Not recording schema version" in record.getMessage()
     ]
@@ -643,8 +646,7 @@ def test_a_scanned_file_and_its_runner_can_be_copied(target, copier):
     assert list(copied_runner.errors) == [target]
 
 
-UNREAD = "the validator can't read a value of type"
-UNREAD_KEY = "the validator can't read a property name of type"
+CONVERT = "to_json_data"
 
 
 class MyStr(str):
@@ -661,6 +663,15 @@ class MyFloat(float):
 
 NUMPY_KINDS = ["numpy.float64", "numpy.int64", "numpy.bool", "numpy.str_"]
 SUBCLASS_KINDS = {"MyStr": lambda: MyStr("a"), "MyInt": lambda: MyInt(3), "MyFloat": lambda: MyFloat(1.5)}
+PLAIN = {
+    "numpy.float64": 1.5,
+    "numpy.int64": 3,
+    "numpy.bool": True,
+    "numpy.str_": "a",
+    "MyStr": "a",
+    "MyInt": 3,
+    "MyFloat": 1.5,
+}
 
 
 def _json_form(kind: str) -> Any:
@@ -672,165 +683,128 @@ def _json_form(kind: str) -> Any:
     )
 
 
-def _converted_by_built_in_step(schemas: str, kind: str) -> bool:
-    return schemas == "oats" and kind in NUMPY_KINDS
-
-
 JSON_FORM_KINDS = [*NUMPY_KINDS, *SUBCLASS_KINDS]
 
 
-def _assert_unread(error: str, kind: str) -> None:
-    assert f"{UNREAD} '{kind}': convert it to a plain str, int, float or bool" in error
+def _assert_plain(value: Any, kind: str) -> None:
+    assert value == PLAIN[kind]
+    assert type(value) is type(PLAIN[kind])
+
+
+def _assert_convertible(error: str) -> None:
+    assert CONVERT in error
     assert NOT_JSON_DATA not in error
 
 
+def _stored_x(local_file: LocalFile) -> list[Any]:
+    return [annotation.record.model_dump()["data"].get("x") for annotation in _generic(local_file)]
+
+
+@pytest.mark.parametrize("validation_model", [BUILT_IN, CUSTOM, None], ids=["built-in", "custom", "none"])
 @pytest.mark.parametrize("kind", JSON_FORM_KINDS)
-def test_the_built_in_step_converts_numpy_or_names_a_value_it_cannot_read(schemas, target, odd, kind):
+def test_every_step_converts_a_value_with_an_exact_json_form(schemas, target, odd, kind, validation_model):
     odd([GOOD, {"data": {"x": _json_form(kind)}}])
 
-    local_file, errors = _scan(target, _step())
+    local_file, errors = _scan(target, _step(validation_model=validation_model))
 
-    if _converted_by_built_in_step(schemas, kind):
-        assert errors == []
-        assert len(_generic(local_file)) == 2
-        return
-    assert _generic(local_file) == []
-    [error] = errors
-    _assert_unread(error, kind)
+    assert errors == []
+    [_, converted] = _stored_x(local_file)
+    _assert_plain(converted, kind)
+    assert [annotation.schema_version for annotation in _generic(local_file)] == ["0.8.0", "0.8.0"]
 
 
 @pytest.mark.parametrize("kind", JSON_FORM_KINDS)
-def test_a_custom_json_schema_step_names_a_value_it_cannot_read(schemas, target, odd, kind):
-    odd([GOOD, {"data": {"x": _json_form(kind)}}])
-
-    local_file, errors = _scan(target, _step(validation_model=CUSTOM))
-
-    assert _generic(local_file) == []
-    [error] = errors
-    _assert_unread(error, kind)
-
-
-@pytest.mark.parametrize("kind", JSON_FORM_KINDS)
-def test_run_model_converts_numpy_or_names_a_value_it_cannot_read(schemas, target, odd, kind):
+def test_run_model_converts_a_value_with_an_exact_json_form(schemas, target, odd, kind):
     odd([GOOD, {"data": {"x": _json_form(kind)}}])
 
     [result] = run_model(Odd, target, schema_id="generic", schema_version="0.8.0")
 
-    if _converted_by_built_in_step(schemas, kind):
-        assert result.error is None
-        return
-    assert result.records is None
-    _assert_unread(result.error, kind)
+    assert result.error is None
+    _assert_plain(result.records[1]["data"]["x"], kind)
 
 
+@pytest.mark.parametrize("force", [False, True], ids=["checked", "forced"])
 @pytest.mark.parametrize("kind", JSON_FORM_KINDS)
-def test_add_annotation_converts_numpy_or_names_a_value_it_cannot_read(schemas, target, kind):
+def test_add_annotation_converts_a_value_with_an_exact_json_form(schemas, target, kind, force):
     local_file = LocalFile(target, model_runner_pipeline=[], use_cache=False)
-    record = {"data": {"x": _json_form(kind)}}
 
-    if _converted_by_built_in_step(schemas, kind):
-        local_file.add_annotation("generic", record, source="me", schema_version="0.8.0")
-        assert [annotation.schema_version for annotation in _generic(local_file)] == ["0.8.0"]
-        return
-    with pytest.raises(AnnotationValidationError) as raised:
-        local_file.add_annotation("generic", record, source="me", schema_version="0.8.0")
-    _assert_unread(str(raised.value), kind)
+    local_file.add_annotation(
+        "generic", {"data": {"x": _json_form(kind)}}, source="me", schema_version="0.8.0", force=force
+    )
+
+    [stored] = _stored_x(local_file)
+    _assert_plain(stored, kind)
+    assert [annotation.schema_version for annotation in _generic(local_file)] == ["0.8.0"]
 
 
 @pytest.mark.parametrize("kind", JSON_FORM_KINDS)
 @pytest.mark.parametrize("method", ["validate", "is_valid", "first_error", "check_numbers"])
-def test_an_open_schema_validator_names_a_value_it_cannot_read(schemas, kind, method):
+def test_an_open_schema_validator_says_to_convert_a_value_with_an_exact_json_form(schemas, kind, method):
     validator = get_open_schema_validator("generic", "0.8.0")
     record = {"data": {"x": _json_form(kind)}}
 
-    if method == "check_numbers" and _converted_by_built_in_step(schemas, kind):
-        assert validator.check_numbers([record]).records[0]["data"]["x"] == record["data"]["x"]
+    if method == "check_numbers" and schemas == "oats":
+        _assert_plain(validator.check_numbers([record]).records[0]["data"]["x"], kind)
         return
-    with pytest.raises(TypeError) as raised:
+    with pytest.raises(NotJSONDataError) as raised:
         if method == "check_numbers":
             validator.check_numbers([record])
         else:
             getattr(validator, method)(record)
-    _assert_unread(str(raised.value), kind)
+    _assert_convertible(str(raised.value))
 
 
 @pytest.mark.parametrize("kind", JSON_FORM_KINDS)
-@pytest.mark.parametrize("method", ["validate", "is_valid", "first_error"])
-def test_a_json_schema_validator_names_a_value_it_cannot_read(kind, method):
-    with pytest.raises(TypeError) as raised:
+@pytest.mark.parametrize("method", ["validate", "first_error"])
+def test_a_json_schema_validator_says_to_convert_a_value_with_an_exact_json_form(kind, method):
+    with pytest.raises(NotJSONDataError) as raised:
         getattr(CUSTOM_VALIDATOR, method)({"data": {"x": _json_form(kind)}})
-    _assert_unread(str(raised.value), kind)
+    _assert_convertible(str(raised.value))
 
 
 @pytest.mark.parametrize("kind", ["MyStr", "numpy.str_"])
 @pytest.mark.parametrize("validator_kind", ["custom", "open"])
-def test_a_validator_names_a_property_name_it_cannot_read(schemas, kind, validator_kind):
+def test_a_validator_says_to_convert_a_property_name_with_an_exact_json_form(schemas, kind, validator_kind):
     validator = CUSTOM_VALIDATOR if validator_kind == "custom" else get_open_schema_validator("generic", "0.8.0")
 
-    with pytest.raises(TypeError) as raised:
+    with pytest.raises(NotJSONDataError) as raised:
         validator.validate({"data": {_json_form(kind): 1}})
 
-    assert f"{UNREAD_KEY} '{kind}': convert it to a plain str" in str(raised.value)
-    assert NOT_JSON_DATA not in str(raised.value)
+    _assert_convertible(str(raised.value))
 
 
-def test_a_value_named_like_a_plain_type_is_found_by_its_own_type(schemas):
-    np = pytest.importorskip("numpy")
-    validator = get_open_schema_validator("generic", "0.8.0")
-
-    with pytest.raises(TypeError, match=f"{UNREAD} 'numpy.bool'"):
-        validator.validate({"data": {"plain": True, "x": np.bool_(True)}})
-
-
-@pytest.mark.parametrize("validator_kind", ["custom", "open"])
-def test_a_validator_tells_a_value_from_a_property_name_of_the_same_type(schemas, validator_kind):
-    validator = CUSTOM_VALIDATOR if validator_kind == "custom" else get_open_schema_validator("generic", "0.8.0")
-
-    with pytest.raises(TypeError) as raised:
-        validator.validate({"data": {"a": MyStr("v"), MyStr("k"): 1}})
-
-    assert f"{UNREAD} 'MyStr'" in str(raised.value)
-
-
-def test_a_zero_dimensional_numpy_array_is_not_json_data():
+def test_a_zero_dimensional_numpy_array_has_an_exact_json_form(target, odd):
     np = pytest.importorskip("numpy")
 
-    with pytest.raises(TypeError, match=NOT_JSON_DATA):
+    with pytest.raises(NotJSONDataError) as raised:
         CUSTOM_VALIDATOR.validate({"data": {"x": np.array(1.5)}})
+    _assert_convertible(str(raised.value))
 
-
-@pytest.mark.parametrize("kind", ["numpy.float64", *SUBCLASS_KINDS])
-def test_a_forced_record_holding_a_value_the_validator_cannot_read_is_added_unstamped(schemas, target, kind):
-    local_file = LocalFile(target, model_runner_pipeline=[], use_cache=False)
-
-    local_file.add_annotation(
-        "generic", {"data": {"x": _json_form(kind)}}, source="me", schema_version="0.8.0", force=True
-    )
-
-    assert [annotation.schema_version for annotation in _generic(local_file)] == [None]
+    odd({"data": {"x": np.array(1.5)}})
+    local_file, errors = _scan(target, _step(validation_model=CUSTOM))
+    assert errors == []
+    assert _stored_x(local_file) == [1.5]
 
 
 @pytest.mark.parametrize("value", [{1, 2}, datetime(2020, 1, 1), b"x"], ids=["set", "datetime", "bytes"])
 def test_a_value_with_no_json_form_is_still_not_json_data(schemas, value):
     for validator in (CUSTOM_VALIDATOR, get_open_schema_validator("generic", "0.8.0")):
-        with pytest.raises(TypeError, match=NOT_JSON_DATA):
+        with pytest.raises(NotJSONDataError, match=NOT_JSON_DATA):
             validator.validate({"data": {"x": value}})
 
 
-def test_a_push_names_a_value_it_cannot_read(target):
-    from dorsal.common.exceptions import RejectedAnnotationError
+def test_a_push_converts_a_value_edited_in_with_an_exact_json_form(target):
     from dorsal.file.integrity import check_record_schema_versions
 
     local_file = LocalFile(target, model_runner_pipeline=[], use_cache=False)
     local_file.add_annotation("generic", {"data": {"good": 1}}, source="me")
     local_file.get_annotations("generic")[0].record.data["y"] = MyStr("a")
 
-    with pytest.raises(RejectedAnnotationError) as raised:
-        check_record_schema_versions([local_file.model])
+    [sent] = check_record_schema_versions([local_file.model])
 
-    reason = raised.value.problems[0]["reason"]
-    assert f"{UNREAD} 'MyStr'" in reason
-    assert NOT_JSON_DATA not in reason
+    [annotation] = sent.annotations.__pydantic_extra__["open/generic"]
+    assert type(annotation.record.data["y"]) is str
+    assert type(local_file.get_annotations("generic")[0].record.data["y"]) is MyStr
 
 
 def test_a_runners_errors_and_number_changes_are_read_only_and_cleared_with_clear(target):
@@ -1004,6 +978,9 @@ UNCHECKED_A = JsonSchemaValidator(
 UNCHECKED = {"module": __name__, "name": "UNCHECKED_A"}
 
 
+SELF_CONTAINING = "contains itself, so it has no JSON form"
+
+
 def _self_containing(kind: str) -> Any:
     if kind == "dict":
         container: Any = MyDict()
@@ -1037,9 +1014,8 @@ def test_a_validator_ends_on_a_self_containing_subclass(kind, value):
 
     outcome = _within(10, lambda: UNCHECKED_A.validate(record))
 
-    assert isinstance(outcome.get("error"), TypeError)
-    expected = f"{UNREAD} 'MyFloat'" if value == "MyFloat" else NOT_JSON_DATA
-    assert expected in str(outcome["error"])
+    assert isinstance(outcome.get("error"), NotJSONDataError)
+    assert SELF_CONTAINING in str(outcome["error"])
 
 
 @pytest.mark.parametrize("kind", ["dict", "list"])
@@ -1052,8 +1028,8 @@ def test_a_custom_step_and_run_model_end_on_a_self_containing_subclass(target, o
     ]
 
     [error] = scanned["result"]
-    assert f"{UNREAD} 'MyFloat'" in error
-    assert f"{UNREAD} 'MyFloat'" in result.error
+    assert SELF_CONTAINING in error
+    assert SELF_CONTAINING in result.error
 
 
 @pytest.fixture
@@ -1075,7 +1051,7 @@ def test_an_override_schema_that_leaves_a_key_unchecked_ends_on_a_self_containin
 
     outcome = _within(10, lambda: validator.validate(record))
 
-    assert f"{UNREAD} 'MyFloat'" in str(outcome.get("error"))
+    assert SELF_CONTAINING in str(outcome.get("error"))
 
 
 @pytest.mark.parametrize("kind", ["dict", "list"])
@@ -1086,5 +1062,5 @@ def test_add_annotation_under_an_override_ends_on_a_self_containing_subclass(unc
     outcome = _within(10, lambda: local_file.add_annotation("generic", record, source="me", schema_version="0.8.0"))
 
     assert isinstance(outcome.get("error"), AnnotationValidationError)
-    assert f"{UNREAD} 'MyFloat'" in str(outcome["error"])
+    assert SELF_CONTAINING in str(outcome["error"])
     assert _generic(local_file) == []

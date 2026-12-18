@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import os
 import xml.etree.ElementTree as ET
 import zipfile
@@ -103,10 +104,10 @@ class TestEbookUtilsHelpers:
     def test_parse_date(self, mocker):
         """Tests parsing using the imported PDF_DATETIME utility."""
         mock_parser = MagicMock()
-        mock_parser.parse.return_value = "parsed_date_obj"
+        mock_parser.parse.return_value = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
         mocker.patch("dorsal.file.annotation_models.ebook.utils.PDF_DATETIME", mock_parser)
 
-        assert utils._parse_date("2026-01-01") == "parsed_date_obj"
+        assert utils._parse_date("2026-01-01") == "2026-01-01T00:00:00+00:00"
         assert utils._parse_date(None) is None
 
         mocker.patch("dorsal.file.annotation_models.ebook.utils.PDF_DATETIME", None)

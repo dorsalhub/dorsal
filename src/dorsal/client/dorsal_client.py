@@ -967,6 +967,8 @@ class DorsalClient:
             APIError: For any other 4xx or 5xx API error.
             DorsalClientError: For client-side data validation issues.
             UnversionedAnnotationError: If an OATS annotation has no exact `schema_version`.
+            NotJSONDataError: If an annotation record holds a value with no exact JSON form, or NaN or ±infinity
+                outside an OATS annotation.
             RejectedAnnotationError: If an OATS annotation fails `check_numbers` at its version.
         """
         return self._index_file_records(file_records=file_records, private=True, api_key=api_key)
@@ -1020,6 +1022,8 @@ class DorsalClient:
             APIError: For any other 4xx or 5xx API error.
             DorsalClientError: For client-side data validation issues.
             UnversionedAnnotationError: If an OATS annotation has no exact `schema_version`.
+            NotJSONDataError: If an annotation record holds a value with no exact JSON form, or NaN or ±infinity
+                outside an OATS annotation.
             RejectedAnnotationError: If an OATS annotation fails `check_numbers` at its version.
         """
         return self._index_file_records(file_records=file_records, private=False, api_key=api_key)
@@ -3271,6 +3275,8 @@ class DorsalClient:
         Raises:
             DorsalClientError: For client-side validation errors.
             UnversionedAnnotationError: If an OATS annotation has no exact `schema_version`.
+            NotJSONDataError: If an annotation record holds a value with no exact JSON form, or NaN or ±infinity
+                outside an OATS annotation.
             RejectedAnnotationError: If an OATS annotation fails `check_numbers` at its version.
             NotFoundError: If the file or dataset is not found.
             ConflictError: If `overwrite` is False and an annotation from this

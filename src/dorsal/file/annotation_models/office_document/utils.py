@@ -95,10 +95,11 @@ def _get_xml_text_as_int(xml_root: ET.Element | None, namespaced_path: str, ns_m
     return None
 
 
-def _parse_date(date_str: str | None) -> Any:
+def _parse_date(date_str: str | None) -> str | None:
     if not date_str or not PDF_DATETIME:
         return None
-    return PDF_DATETIME.parse(date_str)
+    parsed = PDF_DATETIME.parse(date_str)
+    return parsed.isoformat() if parsed is not None else None
 
 
 def _find_relationship_target(rels_root: ET.Element | None, type_url: str) -> str | None:

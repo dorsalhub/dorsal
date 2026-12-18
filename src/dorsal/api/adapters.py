@@ -101,14 +101,17 @@ def export_record(
     `"dorsal/arxiv"`. OATS records are validated at `schema_version` (default: OPEN_VALIDATION_SCHEMAS_VER) unless
     `validate=False` is passed. Other keyword arguments are the format's options; an unknown option raises.
 
+    The record is first made plain JSON data: numpy values, subclasses of `str`, `int` and `float`, and tuples are
+    converted exactly, and a value with no JSON form, or NaN or ±infinity, raises `NotJSONDataError`.
+
     Raises:
+        NotJSONDataError: The record isn't JSON data. It is a `DorsalError`.
         DorsalError: The format is not supported, an option is invalid, or the record fails validation.
     """
+    from dorsal.common.json_data import to_json_record
+
     schema_id = resolve_schema_id(schema_id)
-    if isinstance(record, BaseModel):
-        record_dict = record.model_dump(mode="json", by_alias=True)
-    else:
-        record_dict = record
+    record_dict = to_json_record(record.model_dump(by_alias=True) if isinstance(record, BaseModel) else record)
 
     logger.debug(f"Attempting to export '{schema_id}' to '{target_format}'.")
 

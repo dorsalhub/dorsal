@@ -494,8 +494,10 @@ def build_annotation_or_annotationgroup(
             )
         except PydanticValidationError as err:
             logger.exception("Failed to instantiate wrapper class '%s'.", wrapper_class.__name__)
+            from dorsal.common.validators.json_schema import format_pydantic_errors
+
             raise AnnotationExecutionError(
-                f"Failed to create annotation wrapper for '{schema_id}': {str(err)}"
+                f"Failed to create annotation wrapper for '{schema_id}': {format_pydantic_errors(err)}"
             ) from err
 
     if len(chunks) == 1:

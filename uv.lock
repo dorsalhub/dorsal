@@ -603,7 +603,7 @@ requires-dist = [
     { name = "dorsalhub", extras = ["tlsh"], marker = "extra == 'all'" },
     { name = "jsonschema-rs", specifier = ">=0.58" },
     { name = "langcodes", extras = ["data"], specifier = "==3.5.0" },
-    { name = "oatschema", extras = ["validate"], specifier = ">=0.9.0.1,<0.10" },
+    { name = "oatschema", extras = ["validate"], specifier = ">=0.9.0.2,<0.10" },
     { name = "oatschema-adapters", specifier = ">=0.2,<0.3" },
     { name = "packaging", specifier = ">=23.0" },
     { name = "pandas", marker = "extra == 'pandas'", specifier = ">=2.0.0" },
@@ -1182,11 +1182,11 @@ wheels = [
 
 [[package]]
 name = "oatschema"
-version = "0.9.0.1"
+version = "0.9.0.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/99/56/2fa3a7c4feb9dcb754ea5bfea9af8664eabe2544b06b662213528c96f46e/oatschema-0.9.0.1.tar.gz", hash = "sha256:6ac689e45865e048b698a36e1a9c1554c10b37f2e90dd5abbcf7c331bee8f7cf", size = 154560, upload-time = "2026-11-17T15:14:52.519Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1b/35/e595e4a0b81b9bd87934b35383fd146fac410240bcd145e0b6d268cca191/oatschema-0.9.0.2.tar.gz", hash = "sha256:3a310a3e7c4a17f5edc07187c00abe139d000695f01bdb9688e21a27ccb64243", size = 173390, upload-time = "2026-12-14T22:55:41.571Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/b8/480e8ab63d775214569d54277774c9ecd267f8fa2a366338118525fee051/oatschema-0.9.0.1-py3-none-any.whl", hash = "sha256:eac99e0023def57cc1abc0d2b3387d805f090a6fc2a0415e87b42c234c23bdbb", size = 154935, upload-time = "2026-11-17T15:14:51.195Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/54/a0d9d22778f464d2e584805666142c751dd1d19cd50d562ca953a24387eb/oatschema-0.9.0.2-py3-none-any.whl", hash = "sha256:2e7d7043b54b817f9297495b2e99e4f00774c4e667fa5fe31dc6c4189dacc996", size = 161639, upload-time = "2026-12-14T22:55:40.031Z" },
 ]
 
 [package.optional-dependencies]
