@@ -481,6 +481,22 @@ class FileAnnotator:
         except (TypeError, ValueError) as err:
             raise AnnotationValidationError(f"Schema validation failed: {err}") from None
 
+    @staticmethod
+    def _json_record(annotation: Any, *, allow_non_finite: bool) -> dict[str, Any]:
+        """Return a manual annotation as plain JSON data, as the boundary `to_json_record` defines it."""
+        from dorsal.common.exceptions import NotJSONDataError
+        from dorsal.common.json_data import to_json_record
+
+        record = (
+            annotation.model_dump(by_alias=True, exclude_none=True)
+            if is_pydantic_model_instance(annotation)
+            else annotation
+        )
+        try:
+            return cast(dict[str, Any], to_json_record(record, allow_non_finite=allow_non_finite))
+        except NotJSONDataError as err:
+            raise AnnotationValidationError(f"The annotation is not JSON data: {err}", original_exception=err) from None
+
     def make_manual_annotation(
         self,
         *,
@@ -565,25 +581,20 @@ class FileAnnotator:
         for ann in annotations_to_process:
             dropped: list[DroppedValue] = []
             converted: list[ConvertedValue] = []
+            raw_dict = self._json_record(
+                ann,
+                allow_non_finite=not force and _checks_numbers(validator),
+            )
             if force:
                 logger.debug("`force=True`: skipping all validation checks.")
-                if is_pydantic_model_instance(ann):
-                    validated_annotations = [ann.model_dump(by_alias=True, exclude_none=True)]
-                else:
-                    validated_annotations = [cast(dict[str, Any], ann)]
+                validated_annotations = [raw_dict]
             else:
                 try:
                     validated_annotations, dropped, converted = self._check_manual_record(
-                        cast("BaseModel | dict[str, Any]", ann), validator, on_bad_number
+                        raw_dict, validator, on_bad_number
                     )
                 except (AnnotationValidationError, ValidationError, PydanticValidationError) as original_err:
                     from dorsal.file.chunking import chunk_record
-
-                    raw_dict = (
-                        ann.model_dump(by_alias=True, exclude_none=True)
-                        if is_pydantic_model_instance(ann)
-                        else cast(dict[str, Any], ann)
-                    )
 
                     chunk_version = schema_version
                     if chunk_version is None and isinstance(validator, JsonSchemaValidator):
@@ -677,6 +688,12 @@ class FileAnnotator:
                 results.append(annotation_item)
 
         return results, changes
+
+
+def _checks_numbers(validator: Any) -> bool:
+    from dorsal.file.validators.open_schema import OpenSchemaValidator
+
+    return isinstance(validator, OpenSchemaValidator) and validator.checks_numbers
 
 
 FILE_ANNOTATOR = FileAnnotator()

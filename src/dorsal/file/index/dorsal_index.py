@@ -316,6 +316,9 @@ class DorsalIndex:
 
         `number_changes` and `on_bad_number` record what was dropped or converted when the record was made, and how.
         `rules` records the rules it was made under (`ModelRunner.cache_rules`).
+
+        Raises:
+            NotJSONDataError: An annotation record isn't plain JSON data, so it can't be stored unchanged.
         """
         conn = self._ensure_connection()
         logger.debug(f"Upserting record and search indexes for path: {path}")
@@ -326,7 +329,11 @@ class DorsalIndex:
             base_annotation = record.annotations.file_base.record
             all_hashes = base_annotation.all_hash_ids or {}
 
-        record_json_str = record.model_dump_json(by_alias=True, exclude_none=True)
+        from dorsal.file.json_records import json_ready_file_record
+
+        record_json_str = json_ready_file_record(record, file_label=path).model_dump_json(
+            by_alias=True, exclude_none=True
+        )
 
         if self.use_compression:
             compress_fn, is_compressed_flag = self._get_compressor(self.compression_mode, self.compression_level)

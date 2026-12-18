@@ -141,6 +141,37 @@ class EmbeddingTooLargeError(ValidationError, ValueError):
         self.limit = limit
 
 
+class NotJSONDataError(ValidationError, TypeError):
+    """An annotation record holds a value or property name with no exact JSON form, or NaN or ±infinity.
+
+    The message gives the value's path and type. For a push, `problems` lists each annotation refused.
+    """
+
+    MAX_LISTED = 10
+
+    def __init__(self, message: str, problems: list[dict[str, str | None]] | None = None):
+        super().__init__(message)
+        self.problems = problems or []
+
+    @classmethod
+    def for_push(cls, problems: list[dict[str, str | None]]) -> "NotJSONDataError":
+        """Return the error a push raises for the annotations in `problems`, none of which was uploaded."""
+        count = len(problems)
+        lines = [
+            f"Nothing was pushed to DorsalHub: {count} annotation{'' if count == 1 else 's'} "
+            f"{'holds' if count == 1 else 'hold'} a value that isn't JSON data."
+        ]
+        for problem in problems[: cls.MAX_LISTED]:
+            lines.append(
+                f"  - {problem['file']}: schema '{problem['schema']}' from model or source "
+                f"'{problem['model']}': {problem['reason']}"
+            )
+        if count > cls.MAX_LISTED:
+            lines.append(f"  ... and {count - cls.MAX_LISTED} more.")
+        lines.append("Correct the record, or make it again with the model or `add_annotation`.")
+        return cls("\n".join(lines), problems)
+
+
 class UnversionedAnnotationError(ValidationError, ValueError):
     """A push was refused before upload: an OATS annotation has no usable `schema_version`."""
 

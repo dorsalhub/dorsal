@@ -90,7 +90,7 @@ class PDFAnnotationModel(AnnotationModel):
                         date_str_value,
                         date_field_key,
                     )
-                normalized_metadata[date_field_key] = parsed_date
+                normalized_metadata[date_field_key] = parsed_date.isoformat() if parsed_date is not None else None
             elif date_field_key in normalized_metadata and normalized_metadata[date_field_key] is not None:
                 logger.warning(
                     "Expected string for date field '%s', but got type '%s'. Leaving as None.",

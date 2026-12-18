@@ -213,7 +213,7 @@ class TestPDFAnnotationModel:
         raw = {"CreationDate": "D:20260101000000Z"}
         res = pdf_model._normalize_pdf_metadata(raw)
 
-        assert res["creation_date"] == mock_date
+        assert res["creation_date"] == "2026-01-01T00:00:00+00:00"
 
     def test_normalize_date_fields_parse_failure(self, pdf_model, mocker, caplog):
         """Hits the branch where a date string exists but fails to parse."""

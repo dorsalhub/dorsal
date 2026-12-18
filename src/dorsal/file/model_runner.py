@@ -41,9 +41,11 @@ from dorsal.common.exceptions import (
     ModelOutputValidationError,
     ModelRunnerConfigError,
     MissingHashError,
+    NotJSONDataError,
     PipelineIntegrityError,
     PydanticValidationError,
 )
+from dorsal.common.json_data import to_json_record
 from dorsal.common.model import is_pydantic_model_class, AnnotationModel, AnnotationModelSource, NamedOutput
 from dorsal.common.validators import (
     CallableImportPath,
@@ -52,10 +54,12 @@ from dorsal.common.validators import (
     json_schema_validate_records,
 )
 from dorsal.common.validators.json_schema import (
+    ERROR_MESSAGE_LIMIT,
     PYDANTIC_ERRORS_LIMIT,
     bound_pydantic_errors,
     format_pydantic_errors,
     preview_record,
+    shorten_text,
 )
 from dorsal.file.linters import apply_linter
 from dorsal.file.schemas import schema_version_of
@@ -162,11 +166,17 @@ def model_debug_timer(method):
 _warned_pipeline_schema_ids: set[tuple[str, str]] = set()
 
 
+def _checks_numbers(validation_model: Any) -> bool:
+    from dorsal.file.validators.open_schema import OpenSchemaValidator
+
+    return isinstance(validation_model, OpenSchemaValidator) and validation_model.checks_numbers
+
+
 @functools.lru_cache(maxsize=1)
 def _oatschema_version() -> str:
-    from importlib.metadata import version
+    import oatschema
 
-    return version("oatschema")
+    return oatschema.__version__
 
 
 def _warn_deprecated_pipeline_schema_ids(pipeline: list[dict[str, Any]], source: Any) -> None:
@@ -594,12 +604,25 @@ class ModelRunner:
         invalid_records = 0
         first_error_summary = ""
 
-        for record in records_to_validate:
+        for index, record in enumerate(records_to_validate):
             try:
                 validated_model_instance = pydantic_class.model_validate(record)
                 validated_records.append(
-                    validated_model_instance.model_dump(mode="json", exclude_none=self.exclude_none)
+                    to_json_record(validated_model_instance.model_dump(mode="json", exclude_none=self.exclude_none))
                 )
+            except NotJSONDataError as err:
+                invalid_records += 1
+                if not first_error_summary:
+                    first_error_summary = str(err)
+                if len(all_errors) < PYDANTIC_ERRORS_LIMIT:
+                    all_errors.append(
+                        {
+                            "record_index": index,
+                            "path": [],
+                            "validator": "type_check",
+                            "error_message": str(err),
+                        }
+                    )
             except PydanticValidationError as err:
                 invalid_records += 1
                 if not first_error_summary:
@@ -993,6 +1016,14 @@ class ModelRunner:
                         "Model '%s' returned None for file '%s'. Detail: %s", model_name, file_path, error_msg
                     )
                     result_data["error"] = error_msg
+                    final_results.append(RunModelResult(**result_data))
+                    continue
+
+                try:
+                    raw_data = to_json_record(raw_data, allow_non_finite=_checks_numbers(validation_model))
+                except NotJSONDataError as err:
+                    logger.warning("Output from model '%s' for '%s' is not JSON data: %s", model_name, file_path, err)
+                    result_data["error"] = f"Output from model '{model_name}' is not JSON data: {err}"
                     final_results.append(RunModelResult(**result_data))
                     continue
 
@@ -1741,6 +1772,7 @@ class ModelRunner:
                 )
                 if not result.error:
                     result.error = "No target dataset id"
+                    self.errors[file_path_for_log] = result
                 skipped_due_to_error += 1
                 continue
             if result.error or not result.records:
@@ -1790,13 +1822,18 @@ class ModelRunner:
                 successful_merges += 1
 
             except Exception as err:
+                reason = format_pydantic_errors(err) if isinstance(err, PydanticValidationError) else str(err)
+                result.error = shorten_text(
+                    f"Could not build the '{schema_id}' annotation from model '{result.name}': {reason}",
+                    ERROR_MESSAGE_LIMIT,
+                )
                 logger.error(
                     "Failed to build annotation payload (sharding/instantiation failed) for '%s' on file '%s': %s",
                     schema_id,
                     file_path_for_log,
-                    err,
-                    exc_info=True,
+                    result.error,
                 )
+                self.errors[file_path_for_log] = result
                 skipped_due_to_error += 1
                 continue
 

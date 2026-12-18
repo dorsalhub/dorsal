@@ -48,12 +48,13 @@ def _strip_html(text: str | None) -> str | None:
     return cleaned_text if cleaned_text else None
 
 
-def _parse_date(date_str: str | None) -> datetime | None:
-    """Parses a date string, using the PDFDatetime parser."""
+def _parse_date(date_str: str | None) -> str | None:
+    """Parses a date string with the PDFDatetime parser and returns it in ISO 8601 form."""
     if not date_str or not PDF_DATETIME:
         return None
 
-    return PDF_DATETIME.parse(date_str)
+    parsed = PDF_DATETIME.parse(date_str)
+    return parsed.isoformat() if parsed is not None else None
 
 
 def _extract_isbn(id_str: str | None) -> str | None:

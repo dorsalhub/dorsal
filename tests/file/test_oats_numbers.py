@@ -355,15 +355,13 @@ def test_add_llm_output_seed(local_file, version, seed):
     assert len(converted) == (1 if version == "0.9.0" else 0)
 
 
-def test_add_annotation_with_force_skips_the_check_and_is_never_stamped_or_pushed(local_file):
-    local_file.add_annotation(schema_id="generic", record={"data": {"bad": math.nan}}, force=True)
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_add_annotation_with_force_refuses_a_number_json_cannot_hold(local_file, bad):
+    with pytest.raises(AnnotationValidationError, match="/data/bad"):
+        local_file.add_annotation(schema_id="generic", record={"data": {"bad": bad}}, force=True)
 
-    annotation = local_file.get_annotations("generic")[0]
-    assert math.isnan(annotation.record.model_dump()["data"]["bad"])
-    assert annotation.schema_version is None
+    assert local_file.get_annotations("generic") == []
     assert local_file.number_changes == []
-    with pytest.raises(UnversionedAnnotationError):
-        check_record_schema_versions([local_file.model])
 
 
 @pytest.mark.parametrize("version", [None, "0.9.0"])
@@ -518,7 +516,7 @@ def test_file_annotator_checks_numbers_at_the_requested_version(text_file, outpu
     assert annotation.record.model_dump() == {"data": {"y": 0.0}}
 
 
-@pytest.mark.parametrize("bad, version", [(math.nan, "0.8.0"), (math.inf, "0.8.0"), (2**60, "0.9.0")])
+@pytest.mark.parametrize("bad, version", [(2**60, "0.9.0")])
 def test_force_never_stamps_a_record_that_does_not_validate(local_file, bad, version):
     local_file.add_annotation(schema_id="generic", record={"data": {"bad": bad}}, schema_version=version, force=True)
 

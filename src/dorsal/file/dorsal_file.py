@@ -1488,7 +1488,13 @@ class LocalFile(_DorsalFile):
 
     @classmethod
     def from_json(cls, path: str | pathlib.Path, check_file_exists: bool = False) -> "LocalFile":
-        """Factory method: Instantiates a LocalFile from a JSON File Record."""
+        """Factory method: Instantiates a LocalFile from a JSON File Record.
+
+        Raises:
+            FileNotFoundError: The JSON file, or with `check_file_exists=True` the file it describes, doesn't exist.
+            ValueError: The file isn't JSON, or isn't a valid file record.
+            NotJSONDataError: An annotation record holds NaN or ±infinity, which JSON can't hold.
+        """
         from dorsal.file.validators.file_record import FileRecordStrict
 
         input_path = pathlib.Path(path)
@@ -1510,6 +1516,14 @@ class LocalFile(_DorsalFile):
                 raise FileNotFoundError(
                     f"Serialized record points to '{original_file_path}', which does not exist on this system."
                 )
+
+        from dorsal.file.json_records import json_ready_serialised_annotations
+
+        if isinstance(data, dict) and "annotations" in data:
+            data = {
+                **data,
+                "annotations": json_ready_serialised_annotations(data["annotations"], source=str(input_path)),
+            }
 
         try:
             record_model = FileRecordStrict.model_validate(data)
@@ -1904,6 +1918,8 @@ class LocalFile(_DorsalFile):
             ValueError: If `public=True` but the file's media type is prohibited.
             UnversionedAnnotationError: If an OATS annotation has no exact `schema_version`.
                 Nothing is uploaded.
+            NotJSONDataError: If an annotation record holds a value with no exact JSON form, or NaN or ±infinity
+                outside an OATS annotation. Nothing is uploaded.
             RejectedAnnotationError: If an OATS annotation fails `check_numbers` at its `schema_version`. Every OATS
                 annotation is checked on every push. Nothing is uploaded.
             DorsalClientError: If the push operation fails due to API error,
@@ -3158,9 +3174,14 @@ class LocalFile(_DorsalFile):
     ) -> dict:
         """
         Overrides the parent method to include local file information.
-        When mode="json", ensures that all local attributes are JSON-serializable.
+        When mode="json", ensures that all local attributes are JSON-serializable, and annotation records are plain
+        JSON data: numpy values in them are converted exactly, and a value with no JSON form raises
+        `NotJSONDataError`.
         """
-        base_dict = super().to_dict(
+        from dorsal.file.json_records import json_ready_file_record
+
+        model = json_ready_file_record(self.model, file_label=self.file_path) if mode == "json" else self.model
+        base_dict = model.model_dump(
             by_alias=by_alias,
             exclude_none=exclude_none,
             mode=mode,

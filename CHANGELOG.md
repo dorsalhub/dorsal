@@ -3,7 +3,7 @@
 ## 0.14.0 (unreleased)
 
 ### Migrating from 0.13
-- **New minimum versions:** `oatschema[validate]>=0.9.0.1,<0.10`, `oatschema-adapters>=0.2,<0.3`,
+- **New minimum versions:** `oatschema[validate]>=0.9.0.2,<0.10`, `oatschema-adapters>=0.2,<0.3`,
   `jsonschema-rs>=0.58`, `typer>=0.19.0`, `tomlkit>=0.13.3` and `rich>=14.1.0` (`dorsal index build` failed on
   `rich` 14.0). `oatschema` 0.8 can no longer be installed with Dorsal.
 - **OATS 0.8.0 stays the default.** `oatschema` and `oatschema-adapters` now default to 0.9.0, so Dorsal passes its
@@ -21,20 +21,31 @@
   validator, or a custom `JsonSchemaValidator` whose schema declares one) or at the step's `schema_version` pin. A
   step with neither, such as one with a Pydantic model, no validator, or a custom schema that declares no OATS
   version, isn't checked for bad numbers or stamped, and its record can't be pushed. Lossless conversions are made:
-  numpy values to Python ones, `-0.0` to `0.0`, a whole float in an integer field to an int, and from 0.9.0 an integer
-  `seed` to its string. Nothing is rounded. At 0.8.0 a `seed` beyond ±9007199254740991 is dropped; at 0.9.0 it is kept
-  as a string. `force=True` skips the check as it skips validation. A forced record is stamped only if it validates at
-  that version, so one holding NaN or ±infinity never gets a `schema_version` and can't be pushed.
+  `-0.0` to `0.0`, a whole float in an integer field to an int, and from 0.9.0 an integer `seed` to its string. Nothing is rounded. At 0.8.0 a `seed` beyond ±9007199254740991 is dropped; at 0.9.0 it is kept
+  as a string. `force=True` skips the check as it skips validation, so a forced record holding NaN or ±infinity is
+  refused when it is added (see below). A forced record is stamped only if it validates at that version.
 - **Every push checks every OATS annotation.** Before anything is uploaded, each OATS annotation in the push goes
   through `check_numbers(..., on_bad_number="raise")` at its `schema_version`, whatever happened to it before:
   scanned, read from the local cache, added with `add_*`, loaded with `LocalFile.from_json`, edited in place, or built
-  by hand and sent with `DorsalClient`. It is sent as the check converts it (numpy values to Python ones, `-0.0` to
-  `0.0`, at 0.9.0 an integer `seed` to its string; a sharded record that needs converting is sharded again), and the
-  annotation you hold isn't changed. If any fails, the push raises `RejectedAnnotationError` and nothing is sent. The
-  check reads every value, so pushing a large record, such as an extraction with hundreds of thousands of blocks,
-  takes noticeably longer than before. It reads the same keys and values that are sent, top-level nulls included. A
-  value with no exact JSON form, such as a `Decimal`, a `datetime` or a `UUID`, is refused, and so is NaN or
-  ±infinity. A numpy value in a record that is already split into shards is refused rather than converted.
+  by hand and sent with `DorsalClient`. It is sent as the check converts it (`-0.0` to `0.0`, at 0.9.0 an integer
+  `seed` to its string; a sharded record that needs converting is sharded again), and the annotation you hold isn't
+  changed. If any fails, the push raises `RejectedAnnotationError` and nothing is sent. The check reads every value,
+  so pushing a large record, such as an extraction with hundreds of thousands of blocks, takes noticeably longer than
+  before. It reads the same keys and values that are sent, top-level nulls included. NaN and ±infinity are refused.
+- **Every annotation record must be JSON data.** Dorsal makes each record plain JSON data (dict, list, str, int,
+  float, bool and None) when it takes it in, from a model, `add_*` (`force=True` included) or `LocalFile.from_json`,
+  and again before it pushes, caches, saves (`to_json`, `save`) or exports it. Values with an exact JSON form are
+  converted exactly (see Added). Anything else is refused with its path and type, where Dorsal used to rewrite it
+  silently: NaN and ±infinity outside an OATS number check (they were stored and sent as `null`), `Decimal` (was a
+  string), `datetime`, `date`, `UUID` and `bytes` (were strings), sets (were lists), non-string property names (`1`
+  was `"1"`), and values that contain themselves. This affects records that get no OATS number check: steps with no
+  validator, a Pydantic model or a custom schema, any record under `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`, and forced
+  records. A model's output is refused whole, and the reason is in `ModelRunner.errors`; `add_*` raises
+  `AnnotationValidationError`; a push, `to_json`, `from_json` and `export_record` raise the new `NotJSONDataError`
+  (a `TypeError`), and nothing is sent. The check comes before every validator, a Pydantic validation model
+  included, and a Pydantic object passed to `add_*` or `export_record` is checked by its own values. So a model that
+  hands its Pydantic validator a `datetime` is refused: give it ISO 8601 text, which the validator parses the same
+  way. Dorsal's PDF, office and ebook models now do so, and their records are unchanged.
 - **Cached records are used only if they were made under the current rules.** Each record in the local cache records
   what it was made under: a cache version Dorsal raises whenever it changes what a scan stores, the installed
   `oatschema` version, Dorsal's default OATS version, the value of `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`, the pipeline
@@ -75,6 +86,16 @@
   the other: the file is scanned again.
 - `dorsal push <dir> --dry-run --json` prints what would be pushed as JSON.
 - `OpenSchemaValidator.check_numbers()`, also on the validator `make_schema_validator` returns for an OATS schema.
+- numpy values and subclasses of `str`, `int` and `float` are accepted wherever Dorsal takes a record: custom JSON
+  Schema steps, steps with no validator, `run_model`, `add_*` with `force=True`, records edited into a sharded
+  annotation, `export_record`, and everything under `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`, as the built-in OATS step
+  already did. They are converted by `oatschema.to_json_data`, keeping their exact value: numpy bool, integer and
+  floating scalars and 0-d arrays (a float32 becomes the float with its exact value, `0.10000000149011612` for
+  `float32(0.1)`, never its short text `0.1`), numpy strings, numeric, bool and string arrays (to lists), `IntEnum`
+  and `StrEnum` members and other subclasses, tuples, and `str`-subclass property names. `longdouble`, `datetime64`
+  and masked or object arrays have no exact JSON form and are refused.
+- `NotJSONDataError` (`dorsal.common.exceptions`), raised for a record that isn't JSON data. It names the value's
+  path and type, and for a push its `problems` list each annotation refused.
 
 ### Changed
 - `oatschema-adapters` 0.2.0 changes some output (see its changelog). Document TSV gains a `polygon` column, and a
@@ -102,18 +123,28 @@
   `dorsal index search`. It used to scan without storing anything.
 - `LocalFile.upgrade_file_record()` runs the file's own pipeline and `on_bad_number`, as do files from
   `MetadataReader.scan_directory`. It used to run the default pipeline in `drop` mode.
-- A record holding a value the validator can't read is refused with the reason by `run_model`, the pipeline (built-in
-  and custom JSON Schema steps) and `add_annotation`, with or without `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`. A value that
-  isn't JSON data, such as a set, a `datetime` or a non-string key, gives "the record must be JSON data …". A numpy
-  scalar or a subclass of `str`, `int` or `float` gives "the validator can't read a value of type '…': convert it to a
-  plain str, int, float or bool"; the model that made it should convert it (`float(x)`, `x.item()`, `str(s)`). The
-  built-in OATS step and `add_annotation` convert numpy scalars themselves, but not under the override or with
-  `force=True`. Under the override such a record used to end the model's run with a generic error, and `add_annotation`
-  raised a bare `ValueError`; a custom JSON Schema step said "An unexpected error occurred". JSON Schema validators'
-  `validate` and `first_error` raise `TypeError` for such a record, and `is_valid` returns False or raises it.
-  `add_annotation(..., force=True)` adds a record that isn't JSON data, or that holds a subclass of `str`, `int` or
-  `float`, without a `schema_version` instead of raising. A record jsonschema-rs can't check for another reason, such as
-  one nested too deeply under the override or for a custom JSON Schema step, is refused with that reason.
+- A model's annotation is never silently missing. A step with no validator lost the annotation of a record holding
+  numpy values (other than `float64` and `str_`) or arrays, and one that couldn't be built (for example too large and
+  not shardable, or nested too deeply to serialize) was dropped with only a log line. The reason is now in
+  `ModelRunner.errors`.
+- A record that isn't JSON data is refused with its path and type by `run_model`, the pipeline (built-in, custom JSON
+  Schema and Pydantic steps, and steps with no validator) and `add_annotation`, with or without
+  `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR`, before any validator runs. It used to be stored rewritten (see "Migrating from
+  0.13"), or refused as "Error executing model", a chunking error ("truth value of an array … is ambiguous"), a bare
+  `ValueError`, "An unexpected error occurred", pydantic's "Unable to serialize unknown type" (`force=True`, and pushes
+  under the override), or "Chunk missing required fields" (a numpy value edited into a sharded record). A custom JSON
+  Schema step on an OATS schema no longer keeps a `Decimal` as the string `"1.5"`, unstamped, to be refused at push
+  for "no usable schema version". A record jsonschema-rs can't check for another reason, such as one nested too deeply
+  under the override or for a custom JSON Schema step, is refused with that reason.
+- `run_model` returns plain JSON records, as the pipeline stores them, rather than the model's own objects (an enum
+  member, a tuple, or under the override a `Decimal`).
+- JSON Schema validators called directly (`JsonSchemaValidator`, `OpenSchemaValidator`) still read only JSON data, and
+  say so truly: `validate` and `first_error` raise `NotJSONDataError` naming a value with no exact JSON form, or saying
+  to convert the record with `oatschema.to_json_data` when its values have one (a 0-d numpy array included).
+  `OpenSchemaValidator` checks every value; a custom `JsonSchemaValidator`, and any validator under the override, only
+  those its schema reads, and its `is_valid` may return False instead of raising.
+- `export_record` converts numpy values instead of refusing them as not JSON data, and with `validate=False` no longer
+  turns an integer property name into a string.
 - `MetadataReader.scan_file` runs the reader's own pipeline, `on_bad_number` and cache rules, as its other scanning
   methods do. It used to run the default pipeline.
 

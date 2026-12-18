@@ -121,72 +121,87 @@ def _rebuilt_group(group: AnnotationGroup, schema_name: str, record: dict[str, A
     )
 
 
-def _checked_numbers(schema_id: str | None, item: Any, file_label: str) -> tuple[Any, list[dict[str, str | None]]]:
-    import oatschema
+def _problem(file_label: str, schema_name: str, item: Any, version: str | None, reason: str) -> dict[str, str | None]:
+    from dorsal.common.validators.json_schema import shorten_text
 
-    from dorsal.common.validators.json_schema import shorten_text, unread_value_error
-    from dorsal.file.validators.file_record import (
-        Annotation,
-        AnnotationGroup,
-        GenericFileAnnotation,
-        annotation_record_payload,
-    )
+    return {
+        "file": file_label,
+        "schema": schema_name,
+        "model": str(getattr(item.source, "id", None) or "unknown"),
+        "schema_version": version,
+        "reason": shorten_text(reason, REASON_DISPLAY_LIMIT),
+    }
 
-    def as_sent(record: Any) -> dict[str, Any]:
-        return annotation_record_payload(record, mode="python")
 
-    if isinstance(item, list):
-        problems: list[dict[str, str | None]] = []
-        checked_items = []
-        for entry in item:
-            checked_entry, entry_problems = _checked_numbers(schema_id, entry, file_label)
-            checked_items.append(checked_entry)
-            problems.extend(entry_problems)
-        changed = any(new is not old for new, old in zip(checked_items, item, strict=True))
-        return (checked_items if changed else item), problems
-    if not isinstance(item, (Annotation, AnnotationGroup)) or _checked_in_this_push(item):
-        return item, []
+class _PushChecks:
+    def __init__(self, numbers_enabled: bool) -> None:
+        self.numbers_enabled = numbers_enabled
+        self.not_json: list[dict[str, str | None]] = []
+        self.rejected: list[dict[str, str | None]] = []
 
-    first = item.annotations[0] if isinstance(item, AnnotationGroup) else item
-    schema_name = _oats_schema_name(schema_id) or _oats_schema_name(first.schema_id)
-    version = item.schema_version
-    if schema_name is None or not is_usable_schema_version(version):
-        return item, []
+    def check(self, schema_id: str | None, item: Any, file_label: str) -> Any:
+        if isinstance(item, list):
+            checked_items = [self.check(schema_id, entry, file_label) for entry in item]
+            changed = any(new is not old for new, old in zip(checked_items, item, strict=True))
+            return checked_items if changed else item
+        from dorsal.file.validators.file_record import Annotation, AnnotationGroup
 
-    reason: str | None = None
-    to_send: Any = item
-    content: dict[str, Any] | None = None
-    try:
-        if isinstance(item, AnnotationGroup):
-            from dorsal.file.sharding import _reassemble_record
+        if not isinstance(item, (Annotation, AnnotationGroup)) or _checked_in_this_push(item):
+            return item
+        return self._check_annotation(schema_id, item, file_label)
 
-            _, content = _reassemble_record(item, as_sent)
-        else:
-            content = as_sent(item.record) if item.record is not None else None
-        if content is not None:
-            checked = oatschema.check_numbers(content, schema_name, version, on_bad_number="raise")  # type: ignore[arg-type]
-            if checked.converted and isinstance(item, AnnotationGroup):
-                to_send = _rebuilt_group(item, schema_name, checked.record)
-            elif checked.converted:
-                to_send = item.model_copy(update={"record": GenericFileAnnotation(**checked.record)})
-    except oatschema.ValidationError as err:
-        reason = str(err.message)
-    except TypeError as err:
-        reason = str(unread_value_error(content, str(err)) or err)
-    except (LookupError, ValueError) as err:
-        reason = str(err)
+    def _check_annotation(self, schema_id: str | None, item: Annotation | AnnotationGroup, file_label: str) -> Any:
+        import oatschema
 
-    if reason is None:
-        return to_send, []
-    return item, [
-        {
-            "file": file_label,
-            "schema": schema_name,
-            "model": str(getattr(item.source, "id", None) or "unknown"),
-            "schema_version": version,
-            "reason": shorten_text(reason, REASON_DISPLAY_LIMIT),
-        }
-    ]
+        from dorsal.common.exceptions import NotJSONDataError
+        from dorsal.file.json_records import json_ready_annotation
+        from dorsal.file.validators.file_record import AnnotationGroup, GenericFileAnnotation
+
+        first = item.annotations[0] if isinstance(item, AnnotationGroup) else item
+        schema_name = _oats_schema_name(schema_id) or _oats_schema_name(first.schema_id)
+        version = item.schema_version
+        checks_numbers = self.numbers_enabled and schema_name is not None and is_usable_schema_version(version)
+        try:
+            plain = json_ready_annotation(item, allow_non_finite=checks_numbers)
+        except NotJSONDataError as err:
+            self.not_json.append(
+                _problem(file_label, schema_name or str(schema_id or first.schema_id), first, version, str(err))
+            )
+            return item
+        if not checks_numbers or schema_name is None:
+            return plain
+
+        reason: str | None = None
+        to_send: Any = plain
+        content: dict[str, Any] | None = None
+        try:
+            if isinstance(plain, AnnotationGroup):
+                from dorsal.file.sharding import _reassemble_record
+
+                _, content = _reassemble_record(plain, _as_sent)
+            else:
+                content = _as_sent(plain.record) if plain.record is not None else None
+            if content is not None:
+                checked = oatschema.check_numbers(content, schema_name, version, on_bad_number="raise")  # type: ignore[arg-type]
+                if checked.converted and isinstance(plain, AnnotationGroup):
+                    to_send = _rebuilt_group(plain, schema_name, checked.record)
+                elif checked.converted:
+                    to_send = plain.model_copy(update={"record": GenericFileAnnotation(**checked.record)})
+        except oatschema.ValidationError as err:
+            reason = str(err.message)
+        except (LookupError, TypeError, ValueError) as err:
+            reason = str(err)
+
+        if reason is None:
+            return to_send
+        self.rejected.append(_problem(file_label, schema_name, first, version, reason))
+        return item
+
+
+def _as_sent(record: Any) -> dict[str, Any]:
+    from dorsal.file.validators.file_record import annotation_record_payload
+
+    return annotation_record_payload(record, mode="python")
 
 
 def _check_numbers_enabled() -> bool:
@@ -205,12 +220,15 @@ def check_record_schema_versions(
     records: Iterable[FileRecordStrict], *, hash_to_path_map: dict[str, str] | None = None
 ) -> list[FileRecordStrict]:
     """
-    Check the OATS annotations in file records about to be uploaded, and return the records to send.
+    Check the annotations in file records about to be uploaded, and return the records to send.
 
-    Every OATS annotation must have an exact `schema_version`, and is checked with
-    `oatschema.check_numbers(..., on_bad_number="raise")` at that version, whatever happened to it before. A record
-    whose numbers the check converts (such as `-0.0`) is returned as a copy holding the converted values; the
-    records passed in are not changed. Numbers are not checked while `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR` is set.
+    Every annotation record is made plain JSON data, as `to_json_record` makes it: numpy values, subclasses of `str`,
+    `int` and `float`, and tuples are converted exactly, and a value with no JSON form refuses the push. Every OATS
+    annotation must have an exact `schema_version`, and is checked with
+    `oatschema.check_numbers(..., on_bad_number="raise")` at that version, whatever happened to it before; any
+    other annotation refuses NaN and ±infinity. The records returned are copies holding the converted values; the
+    records passed in are not changed. Numbers are not checked while `DORSAL_OPEN_VALIDATION_SCHEMAS_DIR` is set,
+    and NaN and ±infinity are then refused in every annotation.
 
     Args:
         records: The records about to be uploaded.
@@ -221,9 +239,10 @@ def check_record_schema_versions(
 
     Raises:
         UnversionedAnnotationError: Listing every unversioned annotation across all of `records`.
+        NotJSONDataError: Listing every annotation across all of `records` that isn't JSON data.
         RejectedAnnotationError: Listing every annotation across all of `records` that fails its number check.
     """
-    from dorsal.common.exceptions import RejectedAnnotationError, UnversionedAnnotationError
+    from dorsal.common.exceptions import NotJSONDataError, RejectedAnnotationError, UnversionedAnnotationError
 
     records = list(records)
     problems: list[dict[str, str | None]] = []
@@ -235,21 +254,21 @@ def check_record_schema_versions(
     if problems:
         raise UnversionedAnnotationError(_unique_problems(problems))
 
-    if not _check_numbers_enabled():
-        return records
+    checks = _PushChecks(_check_numbers_enabled())
     to_send: list[FileRecordStrict] = []
     for record in records:
         label = (hash_to_path_map or {}).get(record.hash, record.hash)
         replaced: dict[str, Any] = {}
         for schema_id, value in _record_extras(record).items():
-            checked_value, value_problems = _checked_numbers(schema_id, value, label)
-            problems.extend(value_problems)
+            checked_value = checks.check(schema_id, value, label)
             if checked_value is not value:
                 replaced[schema_id] = checked_value
         to_send.append(_with_annotations(record, replaced) if replaced else record)
 
-    if problems:
-        raise RejectedAnnotationError(_unique_problems(problems))
+    if checks.not_json:
+        raise NotJSONDataError.for_push(_unique_problems(checks.not_json))
+    if checks.rejected:
+        raise RejectedAnnotationError(_unique_problems(checks.rejected))
     return to_send
 
 
@@ -261,18 +280,20 @@ def check_annotation_schema_version(
 
     Raises:
         UnversionedAnnotationError: If any annotation in `annotation` has no usable version.
+        NotJSONDataError: If an annotation record isn't JSON data.
         RejectedAnnotationError: If an annotation fails `check_numbers` at its version.
     """
-    from dorsal.common.exceptions import RejectedAnnotationError, UnversionedAnnotationError
+    from dorsal.common.exceptions import NotJSONDataError, RejectedAnnotationError, UnversionedAnnotationError
 
     problems = _unversioned_problems(schema_id, annotation, file_label)
     if problems:
         raise UnversionedAnnotationError(_unique_problems(problems))
-    if not _check_numbers_enabled():
-        return annotation
-    to_send, problems = _checked_numbers(schema_id, annotation, file_label)
-    if problems:
-        raise RejectedAnnotationError(_unique_problems(problems))
+    checks = _PushChecks(_check_numbers_enabled())
+    to_send = checks.check(schema_id, annotation, file_label)
+    if checks.not_json:
+        raise NotJSONDataError.for_push(_unique_problems(checks.not_json))
+    if checks.rejected:
+        raise RejectedAnnotationError(_unique_problems(checks.rejected))
     return to_send
 
 

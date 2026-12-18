@@ -287,16 +287,21 @@ class MetadataReader:
             )
 
             if writes_cache:
+                from dorsal.common.exceptions import NotJSONDataError
+
                 abspath = os.path.abspath(file_path)
                 modified_time = os.path.getmtime(abspath)
-                self._cache.upsert_record(
-                    path=abspath,
-                    modified_time=modified_time,
-                    record=file_record,
-                    number_changes=self._model_runner.number_changes.get(file_path, []),
-                    on_bad_number=self.on_bad_number,
-                    rules=rules,
-                )
+                try:
+                    self._cache.upsert_record(
+                        path=abspath,
+                        modified_time=modified_time,
+                        record=file_record,
+                        number_changes=self._model_runner.number_changes.get(file_path, []),
+                        on_bad_number=self.on_bad_number,
+                        rules=rules,
+                    )
+                except NotJSONDataError as err:
+                    logger.warning("Not caching the record for '%s': %s", file_path, err)
 
             return file_record
 
@@ -574,6 +579,8 @@ class MetadataReader:
 
         Raises:
             UnversionedAnnotationError: If an OATS annotation on any record has no exact `schema_version`.
+            NotJSONDataError: If an annotation record holds a value with no exact JSON form, or NaN or ±infinity
+                outside an OATS annotation.
             RejectedAnnotationError: If an OATS annotation fails `check_numbers` at its version.
                 Nothing is uploaded, whatever `fail_fast` is.
             ExceedsApiLimitError: If `include_oversized` is False and records exceed the size limit.
